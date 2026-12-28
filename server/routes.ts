@@ -539,11 +539,11 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
 
   // Step 1: Deterministic engine runs FIRST using zero tokens.
   const checks = checkAll(payload)
-  // Step 2: Gemini receives verdicts via function calling; citation gate + verdict post-check retry once then fall back to template.
-  const { en: rawEn, path, model, usedFallback } = await generateEnglish(payload, checks, deps)
-  const en = fixUnitsIn(rawEn, payload)
 
   if (valid.lang === 'en') {
+    // Step 2: Gemini receives verdicts via function calling; citation gate + verdict post-check retry once then fall back to template.
+    const { en: rawEn, path, model, usedFallback } = await generateEnglish(payload, checks, deps)
+    const en = fixUnitsIn(rawEn, payload)
     return {
       en,
       path,
@@ -554,7 +554,8 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
     }
   }
 
-  // lang === 'hi' | 'te'
+  // lang === 'hi' | 'te': translate directly from the deterministic English explanation (no redundant 2-turn tool loop).
+  const en = fixUnitsIn(templateExplanation(payload, checks), payload)
   const isTelugu = valid.lang === 'te'
   const langName = isTelugu ? 'Telugu' : 'Hindi'
   const fullPrompt = isTelugu ? TELUGU_PROMPT : HINDI_PROMPT
@@ -577,6 +578,7 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
         ),
     ))
   } catch (err) {
+    console.info(`ClearReport ${langName} failed: ${String(err).slice(0, 120)}`)
     if (isDailyLimit(err)) {
       throw new ApiRouteError(429, `${LIMIT_REACHED} ${LIMIT_AFTER}`, 'DAILY_LIMIT')
     }
@@ -590,11 +592,13 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
 
   const extra = numbersConsistent(en, out)
   if (out.tests.length !== en.tests.length) {
+    console.info(`ClearReport ${langName} rejected: test_count_mismatch (${out.tests.length} vs ${en.tests.length})`)
     return isTelugu
       ? { te: null, telugu_note: 'The Telugu version did not match the English one, so it is not shown.' }
       : { hi: null, hindi_note: 'The Hindi version did not match the English one, so it is not shown.' }
   }
   if (extra.length) {
+    console.info(`ClearReport ${langName} rejected: number_mismatch (${extra.join(', ')})`)
     return isTelugu
       ? { te: null, telugu_note: `The Telugu version changed a number (${extra.join(', ')}), so it is not shown.` }
       : { hi: null, hindi_note: `The Hindi version changed a number (${extra.join(', ')}), so it is not shown.` }
