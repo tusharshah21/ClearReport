@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:server": "tsx server/index.ts",
     "build": "tsc -b && vite build && node scripts/check-dist.mjs",
+    "build:server": "tsc -p tsconfig.server.json && node -e \"import('vite').then(function(v){return v.build({configFile:false,publicDir:false,ssr:{external:['@google/genai']},build:{ssr:'server/index.ts',outDir:'dist-server',emptyOutDir:true,target:'node22'}})})\"",
+    "start": "node dist-server/index.js",
     "lint": "oxlint",
     "preview": "vite preview",
     "gen": "tsx test-data/generate.ts",
@@ -13,6 +16,8 @@
     "test": "tsx scripts/contrast.ts && tsx scripts/checks.ts && tsx scripts/textcheck.ts",
     "ranges": "tsx scripts/rangecheck.ts",
     "privacy-proof": "tsx scripts/privacy-proof.ts",
+    "check:models": "tsx scripts/check-models.ts",
+    "deploy:cloudrun": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-cloudrun.ps1",
     "predev": "node scripts/copy-ocr.mjs",
     "prebuild": "node scripts/copy-ocr.mjs"
   },
@@ -20,6 +25,7 @@
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "@fontsource/ibm-plex-sans-devanagari": "^5.3.0",
+    "@google/genai": "^3.12.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "firebase": "^13.4.0",
     "pdfjs-dist": "^5.4.149",

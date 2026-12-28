@@ -751,3 +751,19 @@ a.btn.quiet { border-color: var(--border); color: var(--ink); font-weight: 500; 
 /* These two lines sit on the brightest part of a section glow, so they use the headline white (scripts/glowcheck.ts). */
 .land-light .hood-more, .land-light .hood-more a, .land-light .cmp-figure figcaption { color: var(--night-text); }
 @media (max-width: 860px) { .hood { grid-template-columns: 1fr; } }
+
+/* "What was sent" live request log (src/SentPanel.tsx) */
+.sent-panel { margin-top: 18px; }
+.sent-entry + .sent-entry { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+.sent-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-family: var(--mono); font-size: 0.9rem; }
+.sent-image-row { display: grid; grid-template-columns: minmax(120px, 200px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.sent-thumb { display: block; width: 100%; border-radius: 8px; border: 1px solid var(--border); background: var(--paper); }
+@media (max-width: 560px) { .sent-image-row { grid-template-columns: 1fr; } .sent-thumb { max-width: 240px; } }
+
+/* M3: Cited summary sentences, clickable row-highlight chips, and 1-question context prompt */
+.cited-sentences { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 10px; font-size: 1.05rem; }
+.cite-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; vertical-align: middle; margin-left: 4px; }
+button.cite-chip { padding: 2px 9px; min-height: 26px; font-size: 0.8rem; font-family: var(--mono); border-radius: 999px; background: var(--device-bg); color: var(--device-fg); border: 1px solid var(--device-border); cursor: pointer; }
+button.cite-chip:hover { border-color: var(--ring); }
+.test-card.highlighted { border-color: var(--ring) !important; box-shadow: 0 0 0 2px var(--ring); transition: box-shadow 0.2s ease, border-color 0.2s ease; }
+.context-box { margin-top: 20px; padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--device-border); background: var(--muted); }

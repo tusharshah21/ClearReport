@@ -1,0 +1,28 @@
+# Git and Firebase local directories
+.git
+.firebase
+
+# Environment files — never bake secrets into images; keep .env.example
+.env
+.env.*
+!.env.example
+
+# Dependencies and build outputs
+node_modules
+dist
+dist-ssr
+dist-server
+public/ocr
+
+# Documentation and logs
+docs
+logs
+*.log
+npm-debug.log*
+
+# Test/eval data (IMPORTANT: keep test-data/reports/demo.pdf unignored for scripts/check-dist.mjs during npm run build)
+test-data/runs/
+test-data/real-samples/
+test-data/ground-truth/
+test-data/*.ts
+!test-data/reports/demo.pdf

@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { canonical } from './canonical'
+import { parseTestId } from './citations'
 import { hindi, meaning, type Explained, type Hindi, type Meaning } from './explain'
-import { DISCLAIMER, FAR_OUT_BANNER, disagrees, farOutOfRange, type Check } from './guidelines'
+import { DISCLAIMER, FAR_OUT_BANNER, disagrees, farOutOfRange, ruleChipLabel, type Check } from './guidelines'
 import type { Payload } from './privacy'
 import type { Badge as TrustBadge } from './trust'
 import { Badge, Icon } from './ui'
 import { config } from './remote'
 import { LIMIT_AFTER, LIMIT_PLAIN, LIMIT_REACHED } from './retry'
+import SentPanel from './SentPanel'
 
 const SOURCE_LABEL: Record<Meaning['source'], string> = { on_device: 'Answered on this device', in_cloud: 'Answered by Gemini in the cloud', template: 'Not answered by AI' }
 const T = {
@@ -65,6 +67,18 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
   const enTag = <small className="muted en-tag" lang="en"> (English)</small>
   const far = payload.tests.some(farOutOfRange)
   const [copied, setCopied] = useState(false)
+  const [highlighted, setHighlighted] = useState<number | null>(null)
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const jumpToTest = (idx: number) => {
+    setHighlighted(idx)
+    if (highlightTimer.current) clearTimeout(highlightTimer.current)
+    highlightTimer.current = setTimeout(() => setHighlighted((cur) => (cur === idx ? null : cur)), 3500)
+    const el = document.getElementById(`card-${idx}`)
+    if (el instanceof HTMLDetailsElement) el.open = true
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setTimeout(() => el?.focus({ preventScroll: true }), 50)
+  }
+  useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current) }, [])
   // Only the test name is sent (explain.ts meaning()); answers are cached in memory per name.
   const [meanings, setMeanings] = useState<Record<string, Meaning | 'loading'>>({})
   const ask = async (name: string) => {
@@ -91,6 +105,8 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
   const card = ({ x, i, s, c }: (typeof rows)[number]) => {
     const m = meanings[x.name]
     const callout = !!c?.callout
+    const flagged = s === 'above' || s === 'below' || callout
+    const ruleLabel = flagged && c ? ruleChipLabel(c) : null
     const value = <span className="value">{x.value ?? '-'} {x.unit}</span>
     const body = (
       <>
@@ -101,10 +117,14 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
             <div><b lang={hi ? 'hi' : 'en'}>{t.note}</b>{c.callout}{hi && enTag}</div>
           </div>
         )}
-        {c && c.outcome !== 'no guideline for this test' && (
+        {c && (c.outcome !== 'no guideline for this test' || (c.rule_id !== 'NO-VALUE' && c.rule_id !== 'LAB-PRINTED-NO-RANGE')) && (
           <details className="mini" lang="en" style={{ marginTop: 8 }}>
             <summary>{t.check}</summary>
-            <p className="small" style={{ margin: '4px 0' }}>{c.message}{c.range_note && <> {c.range_note}</>}</p>
+            <p className="small" style={{ margin: '4px 0' }}>
+              {c.message}
+              {c.range_note && <> {c.range_note}</>}
+              {c.rule_id && <span className="muted"> [{c.rule_id}{c.threshold ? ` · ${c.threshold}` : ''}]</span>}
+            </p>
           </details>
         )}
         <div className="no-print" style={{ marginTop: 6 }}>
@@ -122,12 +142,14 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
       <span className="badges">
         <Badge kind={KIND[s]} icon={ICON[s]}>{t[s]}</Badge>
         {callout && c.tag && <span lang="en" data-testid="guideline-tag"><Badge kind="note" icon={Icon.ruler}>Guideline: {c.tag}</Badge></span>}
+        {ruleLabel && c && <span lang="en" data-testid="rule-chip" title={`${c.rule_id}${c.threshold ? ` · ${c.threshold}` : ''}`}><Badge kind="note" icon={Icon.ruler}>Rule: {ruleLabel}</Badge></span>}
       </span>
     )
     // Within range and nothing to flag: one compact line that opens on tap.
+    const hiCls = highlighted === i ? ' highlighted' : ''
     if (s === 'within' && !callout)
       return (
-        <details key={i} id={`card-${i}`} className="test-card test-row" data-testid="test-row">
+        <details key={i} id={`card-${i}`} className={`test-card test-row${hiCls}`} data-testid="test-row" data-highlighted={highlighted === i ? 'true' : undefined} tabIndex={-1}>
           <summary>
             <span className="name" lang="en">{x.name}</span>
             {value}
@@ -138,7 +160,7 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
         </details>
       )
     return (
-      <article key={i} id={`card-${i}`} className="test-card" aria-labelledby={`t${i}`} tabIndex={-1}>
+      <article key={i} id={`card-${i}`} className={`test-card${hiCls}`} data-highlighted={highlighted === i ? 'true' : undefined} aria-labelledby={`t${i}`} tabIndex={-1}>
         <div className="head">
           <h4 id={`t${i}`} style={{ margin: 0 }} lang="en">{x.name}</h4>
           {badge}
@@ -163,11 +185,51 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
         {explained.hindi_busy && h !== 'trying' && <button className="link" onClick={retryHindi} lang="en" data-testid="hindi-retry">Try again</button>}
       </div>
       <p className="print-only small" lang="en">ClearReport: an explanation of a blood test report. {DISCLAIMER}</p>
-      {first.limit && <p className="notice" role="status" lang="en" data-testid="daily-limit">{LIMIT_REACHED} {LIMIT_PLAIN} {LIMIT_AFTER}</p>}
+      {explained.api_notice ? (
+        <p className="notice" role="alert" lang="en" data-testid="api-notice">{explained.api_notice}</p>
+      ) : (
+        first.limit && <p className="notice" role="status" lang="en" data-testid="daily-limit">{LIMIT_REACHED} {LIMIT_PLAIN} {LIMIT_AFTER}</p>
+      )}
 
       <div className="card summary-card">
         <h1 id="sum-title" style={{ fontSize: '1.5rem' }}>{t.summary}</h1>
-        <p style={{ fontSize: '1.08rem' }} lang={inEn('summary') ? 'en' : undefined}>{e.summary}{inEn('summary') && enTag}</p>
+        {explained.model && (
+          <p className="small muted" data-testid="explained-by" lang="en" style={{ margin: '-4px 0 12px' }}>
+            Explained by <code>{explained.model}</code>
+            {(explained.used_fallback || explained.model !== explained.main_model) ? ' (backup)' : ''}
+          </p>
+        )}
+        {e.sentences && e.sentences.length > 0 ? (
+          <ul className="cited-sentences" data-testid="cited-sentences">
+            {e.sentences.map((sent, si) => (
+              <li key={si} data-testid="cited-sentence">
+                <span lang={inEn(`sent:${si}`) ? 'en' : undefined}>{sent.text}{inEn(`sent:${si}`) && enTag}</span>{' '}
+                <span className="cite-chips" lang="en">
+                  {sent.refs.map((ref) => {
+                    const idx = parseTestId(ref, payload.tests.length)
+                    if (idx === null) return null
+                    const target = payload.tests[idx]
+                    const valText = target.value !== null ? `${target.value}${target.unit === '%' ? '%' : target.unit ? ` ${target.unit}` : ''}` : ''
+                    return (
+                      <button
+                        key={ref}
+                        type="button"
+                        className="cite-chip no-print"
+                        data-testid="cite-chip"
+                        data-ref={ref}
+                        onClick={() => jumpToTest(idx)}
+                      >
+                        {target.name}{valText ? ` · ${valText}` : ''}
+                      </button>
+                    )
+                  })}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p style={{ fontSize: '1.08rem' }} lang={inEn('summary') ? 'en' : undefined}>{e.summary}{inEn('summary') && enTag}</p>
+        )}
         {/* Plain code, from the lab's printed ranges: the same list whatever the AI wrote. */}
         <ul className="findings" data-testid="findings">
           {(['below', 'above'] as const).filter((s) => counts[s]).map((s) => (
@@ -205,11 +267,13 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
         </div>
       </div>
 
+      <SentPanel />
+
       <p className="footer-note" lang="en">
         {explained.path === 'template'
           ? 'This explanation is a plain summary from the range check (no AI): Gemini could not be reached, or its wording did not pass our safety checks.'
           : `Explanation by Gemini in the cloud (${explained.path}), from the anonymous summary you approved.`}{' '}
-        Prompt {explained.prompt_version}{explained.model && <>, model {explained.model}{explained.model !== explained.main_model && ` (used because ${explained.main_model} was busy)`}</>}.
+        Prompt {explained.prompt_version}{explained.model && <>, explained by {explained.model}{(explained.used_fallback || explained.model !== explained.main_model) && ' (backup)'}</>}.
         {explained.hi_model && explained.hi_model !== explained.model && ` Hindi by ${explained.hi_model}${explained.hi_model !== explained.main_model ? ` (used because ${explained.main_model} was busy)` : ''}.`}
         {readBy.length > 0 && ` Report read by ${readBy.join(' and ')}${readBy.some((m) => m !== explained.main_model) ? ` (${explained.main_model} was busy)` : ''}.`} {DISCLAIMER}
       </p>

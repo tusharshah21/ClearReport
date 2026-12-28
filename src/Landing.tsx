@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Beam from './Beam'
 import Bento from './Bento'
 import Compare from './Compare'
-import { checkTest, DISCLAIMER } from './guidelines'
+import { checkTest, DISCLAIMER, ruleChipLabel } from './guidelines'
 import { Badge, Icon, Logo } from './ui'
 // The landing page at "/". Static: no Firebase, no AI, no report. The tool lives at /app.
 // Hero layout inspired by "Hero Section Dark" by kinfe123 / FarmUI (MIT) and the 21st.dev "SaaS Template" (header,
@@ -25,6 +25,7 @@ function GlucoseCard() {
         <span className="badges">
           <Badge kind="ok" icon={Icon.ok}>Within range</Badge>
           {glucose.tag && <Badge kind="note" icon={Icon.ruler}>Guideline: {glucose.tag}</Badge>}
+          {ruleChipLabel(glucose) && <Badge kind="note" icon={Icon.ruler}>Rule: {ruleChipLabel(glucose)}</Badge>}
         </span>
       </div>
       <p className="hero-card-value"><span className="value">{GLUCOSE.value} {GLUCOSE.unit}</span><span className="range"><span className="sep"> · </span>Lab range {GLUCOSE.ref_text}</span></p>

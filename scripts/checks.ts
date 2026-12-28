@@ -455,3 +455,779 @@ console.log('crop ok')
   assert.ok(`Error: ${NO_RESULTS}`.endsWith(NO_RESULTS))
   console.log('file errors ok')
 }
+
+// Server Gemini helper & Cloud Run HTTP server checks (must work with GEMINI_API_KEY unset).
+{
+  const savedKey = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  const { callGemini, getModels } = await import('../server/gemini')
+  const { createServer } = await import('../server/index')
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+
+  try {
+    assert.deepEqual(getModels(), {
+      main: process.env.MODEL_MAIN?.trim() || 'gemini-4-hydrogen',
+      fallback: process.env.MODEL_FALLBACK?.trim() || 'gemini-3.5-flash-lite',
+    })
+
+    // (a) callGemini sets config.store === false by default and even when { store: true } is force-cast into config.
+    const seen: unknown[] = []
+    const fakeClient = {
+      models: {
+        generateContent: (async (req: unknown) => {
+          seen.push(req)
+          return { text: 'ok' } as never
+        }) as Parameters<typeof callGemini>[1] extends { models: { generateContent: infer F } } | undefined ? F : never,
+      },
+    }
+
+    await callGemini({ contents: 'synthetic test prompt' }, fakeClient)
+    await callGemini(
+      {
+        model: 'gemini-4-neon',
+        contents: 'synthetic test prompt 2',
+        config: { temperature: 0, ...({ store: true } as Record<string, unknown>) } as never,
+      },
+      fakeClient,
+    )
+
+    assert.equal(seen.length, 2)
+    const firstCall = seen[0] as { model: string; config: { store?: boolean } }
+    const secondCall = seen[1] as { model: string; config: { store?: boolean; temperature?: number } }
+    assert.equal(firstCall.model, getModels().main)
+    assert.strictEqual(firstCall.config.store, false, 'callGemini must set config.store === false by default')
+    assert.equal(secondCall.model, 'gemini-4-neon')
+    assert.equal(secondCall.config.temperature, 0)
+    assert.strictEqual(secondCall.config.store, false, 'callGemini must enforce config.store === false even when force-cast')
+
+    // Without clientOverride and with GEMINI_API_KEY unset, callGemini fails lazily at call time.
+    await assert.rejects(() => callGemini({ contents: 'ping' }), /GEMINI_API_KEY/)
+
+    // (b) createServer serves GET /api/health -> 200 { ok: true } with security headers and /api/missing -> 404 JSON while GEMINI_API_KEY is unset.
+    const tmpDist = mkdtempSync(path.join(tmpdir(), 'clearreport-dist-'))
+    mkdirSync(path.join(tmpDist, 'assets'), { recursive: true })
+    writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><title>ClearReport</title>', 'utf-8')
+    writeFileSync(path.join(tmpDist, 'assets', 'app.js'), 'console.log("ok")', 'utf-8')
+
+    const quiet = console.info
+    const logs: string[] = []
+    console.info = (...args: unknown[]) => { logs.push(args.join(' ')) }
+    const srv = createServer(tmpDist)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = srv.address()
+      assert.ok(addr && typeof addr === 'object')
+      const base = `http://127.0.0.1:${addr.port}`
+
+      const healthRes = await fetch(`${base}/api/health?secretQuery=neverLogThis`)
+      assert.equal(healthRes.status, 200)
+      assert.equal(healthRes.headers.get('cache-control'), 'no-store')
+      assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff')
+      assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer')
+      assert.equal(healthRes.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=()')
+      const healthBody = (await healthRes.json()) as { ok: boolean; status: string; region: string; models: { main: string; fallback: string } }
+      assert.equal(healthBody.ok, true)
+      assert.equal(healthBody.status, 'ok')
+      assert.deepEqual(healthBody.models, getModels())
+
+      const missingApi = await fetch(`${base}/api/missing`)
+      assert.equal(missingApi.status, 404)
+      assert.equal(missingApi.headers.get('x-content-type-options'), 'nosniff')
+      assert.deepEqual(await missingApi.json(), { error: 'Not found' })
+
+      const assetRes = await fetch(`${base}/assets/app.js`)
+      assert.equal(assetRes.status, 200)
+      assert.equal(assetRes.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+
+      const spaRes = await fetch(`${base}/app`)
+      assert.equal(spaRes.status, 200)
+      assert.equal(spaRes.headers.get('cache-control'), 'no-cache')
+      assert.match(await spaRes.text(), /ClearReport/)
+
+      const missingAsset = await fetch(`${base}/assets/missing.js`)
+      assert.equal(missingAsset.status, 404)
+
+      const traversalRes = await fetch(`${base}/%2e%2e/package.json`)
+      assert.equal(traversalRes.status, 404)
+
+      const headHealth = await fetch(`${base}/api/health`, { method: 'HEAD' })
+      assert.equal(headHealth.status, 200)
+      assert.equal(await headHealth.text(), '')
+
+      assert.ok(logs.every((l) => !l.includes('neverLogThis')), 'query strings must never be logged')
+    } finally {
+      console.info = quiet
+      await new Promise<void>((resolve) => srv.close(() => resolve()))
+      rmSync(tmpDist, { recursive: true, force: true })
+    }
+  } finally {
+    if (savedKey !== undefined) process.env.GEMINI_API_KEY = savedKey
+  }
+  console.log('server & gemini helper ok')
+}
+
+// Task M1: Allow-list + PII validator (422), Origin (403), Body size caps (413), Rate limit (429), and /api routes.
+{
+  const savedKey = process.env.GEMINI_API_KEY
+  const savedStub = process.env.PRIVACY_PROOF_STUB
+  delete process.env.GEMINI_API_KEY
+  process.env.PRIVACY_PROOF_STUB = '1'
+
+  const { validateExplainBody, validateExtractBody, ValidationError } = await import('../server/validate')
+  const { parseLabRange } = await import('../server/routes')
+  const { createServer } = await import('../server/index')
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+
+  // Minimal valid magic-byte images: PNG, JPEG, WEBP
+  const validPngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00]).toString('base64')
+  const validJpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]).toString('base64')
+  const validWebpB64 = Buffer.concat([Buffer.from('RIFF', 'ascii'), Buffer.alloc(4), Buffer.from('WEBP', 'ascii')]).toString('base64')
+
+  try {
+    // 1. Every ground-truth report converted to /api/explain shape passes validateExplainBody (0 false positives).
+    for (const f of readdirSync('test-data/ground-truth')) {
+      const gt = JSON.parse(readFileSync(`test-data/ground-truth/${f}`, 'utf-8'))
+      const { payload } = toPayload(gt)
+      const wire = {
+        lab_name: payload.lab_name,
+        age_band: payload.age_band,
+        sex: payload.sex,
+        tests: payload.tests.map((t) => ({ name: t.name, value: t.value, unit: t.unit, lab_range: t.ref_text })),
+        lang: 'en' as const,
+      }
+      const res = validateExplainBody(wire)
+      assert.equal(res.tests.length, payload.tests.length, `${f}: ground-truth must pass validator`)
+    }
+
+    // Valid units with mixed case / digits must pass without triggering patient-ID regex.
+    const trickyUnits = validateExplainBody({
+      lab_name: 'City Lab',
+      age_band: '40-49',
+      sex: 'Female',
+      tests: [
+        { name: 'eGFR', value: 88, unit: 'mL/min/1.73m2', lab_range: '> 60' },
+        { name: 'TLC', value: 6.2, unit: 'thou/mm3', lab_range: '4.0 - 10.0' },
+        { name: 'Platelets', value: 250, unit: '10^3/uL', lab_range: '150 - 410' },
+      ],
+    })
+    assert.equal(trickyUnits.tests.length, 3)
+
+    // parseLabRange checks
+    assert.deepEqual(parseLabRange('70 - 110'), { ref_low: 70, ref_high: 110 })
+    assert.deepEqual(parseLabRange('< 200'), { ref_low: null, ref_high: 200 })
+    assert.deepEqual(parseLabRange('below 200'), { ref_low: null, ref_high: 200 })
+    assert.deepEqual(parseLabRange('> 40'), { ref_low: 40, ref_high: null })
+    assert.deepEqual(parseLabRange('above 40'), { ref_low: 40, ref_high: null })
+    assert.deepEqual(parseLabRange('M: 13-17 / F: 12-15', 'Male'), { ref_low: 13, ref_high: 17 })
+    assert.deepEqual(parseLabRange('M: 13-17 / F: 12-15', 'Female'), { ref_low: 12, ref_high: 15 })
+
+    // Direct validator checks for /api/extract magic bytes
+    assert.equal(validateExtractBody({ part: 'full', mimeType: 'image/png', data: validPngB64 }).mimeType, 'image/png')
+    assert.equal(validateExtractBody({ part: 'header', mimeType: 'image/jpeg', data: validJpegB64 }).mimeType, 'image/jpeg')
+    assert.equal(validateExtractBody({ part: 'tests', mimeType: 'image/webp', data: validWebpB64 }).mimeType, 'image/webp')
+    assert.throws(() => validateExtractBody({ part: 'full', mimeType: 'image/png', data: validJpegB64 }), ValidationError)
+
+    // 2. Live HTTP server middleware & validator probes
+    const tmpDist = mkdtempSync(path.join(tmpdir(), 'clearreport-m1-'))
+    writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><title>ClearReport</title>', 'utf-8')
+
+    const origInfo = console.info
+    const origWarn = console.warn
+    const infoLogs: string[] = []
+    const warnLogs: string[] = []
+    console.info = (...args: unknown[]) => { infoLogs.push(args.join(' ')) }
+    console.warn = (...args: unknown[]) => { warnLogs.push(args.join(' ')) }
+
+    const srv = createServer(tmpDist, { rateLimitMax: 25, rateLimitWindowMs: 60_000, retryDelaysMs: [0] })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = srv.address()
+      assert.ok(addr && typeof addr === 'object')
+      const origin = `http://127.0.0.1:${addr.port}`
+
+      const postJson = async (endpoint: string, body: unknown, customOrigin?: string | null) => {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (customOrigin !== null) headers.Origin = customOrigin ?? origin
+        const res = await fetch(`${origin}${endpoint}`, {
+          method: 'POST',
+          headers,
+          body: typeof body === 'string' ? body : JSON.stringify(body),
+        })
+        const text = await res.text()
+        assert.ok(!/\bat\s+\S+\s*\(/.test(text), `stack trace leaked on ${endpoint}: ${text}`)
+        assert.ok(!/diagnos/i.test(text), `banned word leaked on ${endpoint}: ${text}`)
+        return { status: res.status, headers: res.headers, json: JSON.parse(text) as Record<string, unknown> }
+      }
+
+      // 403 on missing Origin & evil Origin
+      const noOrigin = await postJson('/api/explain', { tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '12-15' }] }, null)
+      assert.equal(noOrigin.status, 403)
+      assert.equal(noOrigin.json.code, 'FORBIDDEN_ORIGIN')
+
+      const badOrigin = await postJson('/api/explain', { tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '12-15' }] }, 'https://evil.example')
+      assert.equal(badOrigin.status, 403)
+      assert.equal(badOrigin.json.code, 'FORBIDDEN_ORIGIN')
+
+      // 422 on extra top-level key (patient_name)
+      const extraTop = await postJson('/api/explain', {
+        patient_name: 'Aarav Secretname',
+        lab_name: 'City Lab',
+        age_band: '30-39',
+        sex: 'Male',
+        tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '13-17' }],
+      })
+      assert.equal(extraTop.status, 422)
+      assert.equal(extraTop.json.reason, 'unexpected_key:patient_name')
+
+      // 422 on extra test key (printed_flag)
+      const extraTest = await postJson('/api/explain', {
+        lab_name: 'City Lab',
+        age_band: '30-39',
+        sex: 'Male',
+        tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '13-17', printed_flag: 'L' }],
+      })
+      assert.equal(extraTest.status, 422)
+      assert.equal(extraTest.json.reason, 'unexpected_test_key:printed_flag')
+
+      // 422 on phone, email, Aadhaar, patient-ID (code & label), numeric phone
+      const piiProbes: [string, Record<string, unknown>, RegExp][] = [
+        ['phone', { lab_name: 'Call +91 98765 43210', tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '13-17' }] }, /^pii_pattern:phone/],
+        ['email', { lab_name: 'City Lab', tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: 'patient.secret@example.com' }] }, /^pii_pattern:email/],
+        ['aadhaar', { lab_name: 'City Lab', tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '1234 5678 9012' }] }, /^pii_pattern:aadhaar/],
+        ['id_code', { lab_name: 'City Lab', tests: [{ name: 'Hb SPL/FAKE/2024/0772', value: 13, unit: 'g/dL', lab_range: '13-17' }] }, /^pii_pattern:patient_id/],
+        ['id_label', { lab_name: 'UHID: 554433', tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '13-17' }] }, /^pii_pattern:patient_id/],
+        ['num_phone', { lab_name: 'City Lab', tests: [{ name: 'Hb', value: 9876543210, unit: 'g/dL', lab_range: '13-17' }] }, /^pii_pattern:phone/],
+      ]
+      for (const [label, payloadObj, wantReason] of piiProbes) {
+        const r = await postJson('/api/explain', payloadObj)
+        assert.equal(r.status, 422, `${label} must be 422`)
+        assert.match(String(r.json.reason), wantReason, `${label} reason`)
+      }
+
+      // 422 on bad MIME & magic mismatch in /api/extract
+      const badMime = await postJson('/api/extract', { part: 'full', mimeType: 'application/pdf', data: validPngB64 })
+      assert.equal(badMime.status, 422)
+      assert.equal(badMime.json.reason, 'unsupported_mime_type')
+
+      const badMagic = await postJson('/api/extract', { part: 'full', mimeType: 'image/png', data: Buffer.from('not-an-image!!').toString('base64') })
+      assert.equal(badMagic.status, 422)
+      assert.equal(badMagic.json.reason, 'image_magic_mismatch')
+
+      // Verify console.warn & console.info NEVER logged any PII value!
+      const allLogs = [...infoLogs, ...warnLogs].join('\n')
+      for (const secret of ['Secretname', '98765', '43210', 'patient.secret@example.com', '1234 5678 9012', 'SPL/FAKE/2024/0772', '554433']) {
+        assert.ok(!allLogs.includes(secret), `server logs leaked PII "${secret}"`)
+      }
+      assert.ok(warnLogs.some((l) => l.includes('rejected (422): pii_pattern:phone')), 'reason logged on 422')
+
+      // 413 on >64 KB JSON body to /api/explain and >5 MB body to /api/extract
+      const hugeExplain = JSON.stringify({ lab_name: 'x'.repeat(70 * 1024), tests: [{ name: 'Hb', value: 13, unit: 'g/dL', lab_range: '13-17' }] })
+      const over64k = await postJson('/api/explain', hugeExplain)
+      assert.equal(over64k.status, 413)
+      assert.equal(over64k.json.code, 'PAYLOAD_TOO_LARGE')
+
+      const hugeExtract = JSON.stringify({ part: 'full', mimeType: 'image/png', data: 'A'.repeat(5 * 1024 * 1024 + 4096) })
+      const over5m = await postJson('/api/extract', hugeExtract)
+      assert.equal(over5m.status, 413)
+      assert.equal(over5m.json.code, 'PAYLOAD_TOO_LARGE')
+
+      // Valid 200 calls with PRIVACY_PROOF_STUB=1: /api/explain (en + hi), /api/meaning, /api/extract
+      const okEn = await postJson('/api/explain', {
+        lab_name: 'Specimen Path Labs',
+        age_band: '50-59',
+        sex: 'Female',
+        tests: [
+          { name: 'Glucose Fasting (FBS)', value: 104, unit: 'mg/dL', lab_range: '70 - 110' },
+          { name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' },
+          { name: 'HDL Cholesterol', value: 38, unit: 'mg/dL', lab_range: '> 40' },
+        ],
+        lang: 'en',
+      })
+      assert.equal(okEn.status, 200)
+      assert.equal(okEn.json.prompt_version, 'v10')
+      assert.equal(((okEn.json.en as { tests: unknown[] }).tests).length, 3)
+
+      const okHi = await postJson('/api/explain', {
+        lab_name: 'Specimen Path Labs',
+        age_band: '50-59',
+        sex: 'Female',
+        tests: [{ name: 'Hemoglobin', value: 13.2, unit: 'g/dL', lab_range: '12.0 - 15.0' }],
+        lang: 'hi',
+      })
+      assert.equal(okHi.status, 200)
+      assert.ok(okHi.json.hi, 'Hindi stub response present')
+
+      const okMeaning = await postJson('/api/meaning', {
+        lab_name: null,
+        age_band: null,
+        sex: null,
+        tests: [{ name: 'HbA1c', value: null, unit: null, lab_range: null }],
+        lang: 'en',
+      })
+      assert.equal(okMeaning.status, 200)
+      assert.equal(okMeaning.json.source, 'in_cloud')
+
+      const okExtract = await postJson('/api/extract', { part: 'full', mimeType: 'image/png', data: validPngB64 })
+      assert.equal(okExtract.status, 200)
+      assert.ok(okExtract.json.json && typeof okExtract.json.json === 'object')
+    } finally {
+      console.info = origInfo
+      console.warn = origWarn
+      await new Promise<void>((resolve) => srv.close(() => resolve()))
+    }
+
+    // 3. Rate limit check (429 + Retry-After) on a server with rateLimitMax = 2
+    const rlOrigInfo = console.info
+    console.info = () => {}
+    const rlSrv = createServer(tmpDist, { rateLimitMax: 2, rateLimitWindowMs: 60_000 })
+    await new Promise<void>((resolve) => rlSrv.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = rlSrv.address()
+      assert.ok(addr && typeof addr === 'object')
+      const origin = `http://127.0.0.1:${addr.port}`
+      const reqBody = JSON.stringify({
+        lab_name: null,
+        age_band: null,
+        sex: null,
+        tests: [{ name: 'TSH', value: null, unit: null, lab_range: null }],
+        lang: 'en',
+      })
+      const r1 = await fetch(`${origin}/api/meaning`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: reqBody })
+      const r2 = await fetch(`${origin}/api/meaning`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: reqBody })
+      const r3 = await fetch(`${origin}/api/meaning`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: reqBody })
+      assert.equal(r1.status, 200)
+      assert.equal(r2.status, 200)
+      assert.equal(r3.status, 429)
+      assert.ok(Number(r3.headers.get('retry-after')) >= 1)
+      const r3Body = (await r3.json()) as { code?: string; error?: string }
+      assert.equal(r3Body.code, 'RATE_LIMITED')
+    } finally {
+      console.info = rlOrigInfo
+      await new Promise<void>((resolve) => rlSrv.close(() => resolve()))
+      rmSync(tmpDist, { recursive: true, force: true })
+    }
+  } finally {
+    if (savedKey !== undefined) process.env.GEMINI_API_KEY = savedKey
+    else delete process.env.GEMINI_API_KEY
+    if (savedStub !== undefined) process.env.PRIVACY_PROOF_STUB = savedStub
+    else delete process.env.PRIVACY_PROOF_STUB
+  }
+  console.log('m1 validator, middleware & api routes ok')
+}
+
+// ---- M2: Deterministic rule_id/version verdicts, read-only function calling & contradiction post-check ----
+{
+  const { ruleChipLabel } = await import('../src/guidelines')
+  const { EXPLAIN_TOOL_DECLARATIONS, executeExplainToolCall, getTestInfo } = await import('../src/tools')
+  const { checkExplanationVerdicts } = await import('../src/verdictcheck')
+  const { handleExplain, templateExplanation } = await import('../server/routes')
+  const { FunctionCallingConfigMode } = await import('@google/genai')
+
+  // 1. Zero-token structured rule metadata on every guideline & printed-range check
+  assert.equal(glu.rule_id, 'ADA-2026-FBS-BORDERLINE')
+  assert.equal(glu.guideline_name, 'ADA')
+  assert.equal(glu.guideline_version, '2026')
+  assert.equal(glu.threshold, '100-125 mg/dL')
+  assert.equal(glu.guideline_dir, 'high')
+  assert.equal(ruleChipLabel(glu), 'ADA 2026')
+
+  assert.equal(ldl.rule_id, 'ATP3-2002-LDL-BORDERLINE')
+  assert.equal(ldl.guideline_name, 'NCEP ATP III')
+  assert.equal(ldl.guideline_version, '2002')
+  assert.equal(ruleChipLabel(ldl), 'NCEP ATP III 2002')
+
+  assert.equal(hb.rule_id, 'WHO-2024-HB-M-LOW')
+  assert.equal(hb.guideline_name, 'WHO')
+  assert.equal(hb.guideline_version, '2024')
+  assert.equal(hb.threshold, 'below 13.0 g/dL')
+  assert.equal(ruleChipLabel(hb), 'WHO 2024')
+
+  assert.equal(tsh.rule_id, 'LAB-PRINTED-NORMAL')
+  assert.equal(tsh.guideline_name, 'Lab printed range')
+  assert.equal(tsh.guideline_version, 'on report')
+  assert.equal(ruleChipLabel(tsh), 'Lab printed range (on report)')
+
+  const highWbc = one({ name: 'Total WBC Count', unit: '/cumm', value: 12400, ref_low: 4000, ref_high: 10000 })
+  assert.equal(highWbc.lab, 'high')
+  assert.equal(highWbc.rule_id, 'LAB-PRINTED-HIGH')
+  assert.equal(ruleChipLabel(highWbc), 'Lab printed range (on report)')
+
+  // 2. Read-only function declarations & immutability
+  assert.deepEqual(
+    EXPLAIN_TOOL_DECLARATIONS.map((d) => d.name),
+    ['get_verdict', 'compare_lab_vs_guideline', 'get_test_info'],
+  )
+  const r2Payload = toPayload(gtOf('r2')).payload
+  const r2Checks = checkAll(r2Payload)
+  const vOut = executeExplainToolCall('get_verdict', { test_name: 'Glucose Fasting (FBS)' }, r2Payload, r2Checks) as {
+    found: boolean
+    verdict: Record<string, unknown>
+  }
+  assert.equal(vOut.found, true)
+  assert.equal(vOut.verdict.rule_id, 'ADA-2026-FBS-BORDERLINE')
+  vOut.verdict.rule_id = 'MUTATED'
+  assert.equal(r2Checks.find((c) => c.key === 'fasting_glucose')!.rule_id, 'ADA-2026-FBS-BORDERLINE', 'tool output cannot mutate engine checks')
+
+  const cmpOut = executeExplainToolCall('compare_lab_vs_guideline', { test_name: 'Glucose Fasting (FBS)' }, r2Payload, r2Checks) as {
+    found: boolean
+    comparison: Record<string, unknown>
+  }
+  assert.equal(cmpOut.comparison.disagrees, true)
+  assert.equal(cmpOut.comparison.matched_rule_id, 'ADA-2026-FBS-BORDERLINE')
+
+  const infoOut = getTestInfo('HbA1c')
+  assert.equal(infoOut.canonical_key, 'hba1c')
+  assert.equal(infoOut.has_clinical_guideline, true)
+  assert.ok(!BANNED.test(infoOut.what_it_measures))
+
+  // 3. Verdict contradiction post-check: every ground-truth template passes; contradictions are rejected
+  for (const f of readdirSync('test-data/ground-truth')) {
+    const pGt = toPayload(gtOf(f.replace('.json', ''))).payload
+    const cGt = checkAll(pGt)
+    const tmpl = templateExplanation(pGt, cGt)
+    const res = checkExplanationVerdicts(tmpl, pGt, cGt)
+    assert.ok(res.ok, `${f} template explanation failed verdict check: ${res.contradictions.join('; ')}`)
+  }
+
+  const validSample = templateExplanation(r2Payload, r2Checks)
+  const ldlIdx = r2Payload.tests.findIndex((t) => canonical(t.name) === 'ldl')
+  assert.ok(ldlIdx >= 0 && r2Checks[ldlIdx].lab === 'high')
+
+  const badWithin = {
+    ...validSample,
+    tests: validSample.tests.map((t, i) => (i === ldlIdx ? { ...t, explanation: "LDL cholesterol is within your lab's range." } : t)),
+  }
+  assert.equal(checkExplanationVerdicts(badWithin, r2Payload, r2Checks).ok, false, 'high result called within range must fail')
+
+  const badSummary = {
+    ...validSample,
+    summary: "All results on your report are within your lab's range.",
+  }
+  assert.equal(checkExplanationVerdicts(badSummary, r2Payload, r2Checks).ok, false, 'summary claiming all within range when LDL is high must fail')
+
+  // 4. Multi-turn function-calling loop + 1 retry on contradiction -> template fallback
+  const reqInput = {
+    lab_name: 'Demo Lab',
+    age_band: '50-59',
+    sex: 'Male' as const,
+    tests: [
+      { name: 'Glucose Fasting (FBS)', value: 104, unit: 'mg/dL', lab_range: '70 - 110' },
+      { name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' },
+    ],
+    lang: 'en' as const,
+  }
+
+  // Case A: 1st attempt contradicts LDL (high -> "within your lab's range"), 2nd attempt fixes it -> path === 'retry'
+  let explainJsonTurn = 0
+  const capturedConfigs: Record<string, unknown>[] = []
+  const capturedInitialTexts: string[] = []
+  const retryMockClient = {
+    models: {
+      generateContent: (async (req: { contents: unknown; config?: Record<string, unknown> }) => {
+        capturedConfigs.push(req.config ?? {})
+        const fcMode = (req.config?.toolConfig as { functionCallingConfig?: { mode?: string } } | undefined)?.functionCallingConfig?.mode
+        if (fcMode === FunctionCallingConfigMode.ANY) {
+          const arr = req.contents as { parts?: { text?: string }[] }[]
+          if (arr.length === 1) {
+            capturedInitialTexts.push((arr[0].parts ?? []).map((pt) => pt.text ?? '').join('\n'))
+          }
+          const fcs = [
+            { id: 'c1', name: 'get_verdict', args: { test_name: '*' } },
+            { id: 'c2', name: 'compare_lab_vs_guideline', args: { test_name: '*' } },
+            { id: 'c3', name: 'get_test_info', args: { test_name: '*' } },
+          ]
+          return {
+            text: '',
+            functionCalls: fcs,
+            candidates: [{ content: { role: 'model', parts: fcs.map((fc) => ({ functionCall: fc })) } }],
+          }
+        }
+        explainJsonTurn++
+        const contradicting = explainJsonTurn === 1
+        const body = JSON.stringify({
+          sentences: [
+            { text: "Your LDL Cholesterol is above your lab's range.", refs: ['t1'] },
+            { text: "Your lab's range and a published guideline differ for Glucose Fasting (FBS).", refs: ['t0'] },
+          ],
+          tests: [
+            { name: 'Glucose Fasting (FBS)', explanation: "Measures blood sugar after fasting, and your result of 104 mg/dL is within your lab's range." },
+            {
+              name: 'LDL Cholesterol',
+              explanation: contradicting
+                ? "Measures LDL cholesterol, and your result of 160 mg/dL is within your lab's range."
+                : "Measures LDL cholesterol, and your result of 160 mg/dL is above your lab's range.",
+            },
+          ],
+          questions: [
+            "My Glucose Fasting (FBS) is 104 mg/dL, inside my lab's range but borderline by a guideline. How should we read this?",
+            'My LDL Cholesterol is 160 mg/dL. What might explain this result?',
+            'Should we repeat Glucose Fasting (FBS) at 104 mg/dL later?',
+          ],
+        })
+        return { text: body, candidates: [{ content: { role: 'model', parts: [{ text: body }] } }] }
+      }) as never,
+    },
+  }
+
+  const retryOut = await handleExplain(reqInput, { geminiClient: retryMockClient, retryDelaysMs: [1] })
+  assert.equal(retryOut.path, 'retry', 'contradictory 1st attempt + valid 2nd attempt must resolve as retry')
+  assert.equal(explainJsonTurn, 2, 'exactly one retry after contradiction')
+  assert.ok(capturedConfigs.every((cfg) => cfg.store === false), 'every function-calling and synthesis turn must enforce store: false')
+  assert.ok(
+    capturedInitialTexts.every((txt) => !txt.includes('ADA-2026') && !txt.includes('"range_check"')),
+    'initial user prompt must not pre-fill verdicts',
+  )
+
+  // Case B: BOTH attempts contradict -> falls back to plain deterministic template ('template')
+  let alwaysBadTurns = 0
+  const fallbackMockClient = {
+    models: {
+      generateContent: (async (req: { config?: Record<string, unknown> }) => {
+        const fcMode = (req.config?.toolConfig as { functionCallingConfig?: { mode?: string } } | undefined)?.functionCallingConfig?.mode
+        if (fcMode === FunctionCallingConfigMode.ANY) {
+          const fcs = [{ id: 'c1', name: 'get_verdict', args: { test_name: '*' } }]
+          return {
+            text: '',
+            functionCalls: fcs,
+            candidates: [{ content: { role: 'model', parts: [{ functionCall: fcs[0] }] } }],
+          }
+        }
+        alwaysBadTurns++
+        const badBody = JSON.stringify({
+          sentences: [{ text: "All results are within your lab's range.", refs: ['t0', 't1'] }],
+          tests: [
+            { name: 'Glucose Fasting (FBS)', explanation: "Within your lab's range." },
+            { name: 'LDL Cholesterol', explanation: "Within your lab's range." },
+          ],
+          questions: [
+            'My Glucose Fasting (FBS) is 104 mg/dL. How should we read it?',
+            'My LDL Cholesterol is 160 mg/dL. How should we read it?',
+            'Should we repeat LDL Cholesterol at 160 mg/dL?',
+          ],
+        })
+        return { text: badBody, candidates: [{ content: { role: 'model', parts: [{ text: badBody }] } }] }
+      }) as never,
+    },
+  }
+
+  const fallbackOut = await handleExplain(reqInput, { geminiClient: fallbackMockClient, retryDelaysMs: [1] })
+  assert.equal(fallbackOut.path, 'template', 'second contradiction must fall back to deterministic template')
+  assert.equal(alwaysBadTurns, 2, 'tried initial + 1 retry before template fallback')
+  assert.match((fallbackOut.en as { summary: string }).summary, /Above your lab's range: LDL Cholesterol\./)
+
+  console.log('m2 rule_id, function calling & contradiction post-check ok')
+}
+
+// ---- M3: Cited sentences[{text, refs}], citation gate (drop & retry once -> template), and 1-question missing context ----
+{
+  const { applyCitationGate, buildTemplateSentences } = await import('../src/citations')
+  const { applyContextAnswer, detectMissingContext } = await import('../src/context')
+  const { handleExplain } = await import('../server/routes')
+  const { FunctionCallingConfigMode } = await import('@google/genai')
+
+  // 1. Citation gate: drops uncited/out-of-bounds sentences; passes when <= 1/3 drop, fails when > 1/3 or all drop
+  const gatePass = applyCitationGate(
+    [
+      { text: 'First cited sentence.', refs: ['t0'] },
+      { text: 'Second cited sentence.', refs: ['t1', 't0', 't99'] },
+      { text: 'Uncited filler sentence.', refs: [] },
+    ],
+    2,
+  )
+  assert.equal(gatePass.tooManyDropped, false, '1 of 3 dropped (33.3%) passes gate')
+  assert.equal(gatePass.dropped, 1)
+  assert.deepEqual(gatePass.kept, [
+    { text: 'First cited sentence.', refs: ['t0'] },
+    { text: 'Second cited sentence.', refs: ['t1', 't0'] },
+  ])
+
+  const gateFailHalf = applyCitationGate(
+    [
+      { text: 'Cited sentence.', refs: ['t0'] },
+      { text: 'Uncited sentence.', refs: ['t99'] },
+    ],
+    2,
+  )
+  assert.equal(gateFailHalf.tooManyDropped, true, '1 of 2 dropped (50%) triggers retry')
+  assert.equal(applyCitationGate([], 2).tooManyDropped, true, 'empty sentences triggers retry')
+
+  // Template sentences always pass the citation gate for every ground-truth report
+  for (const f of readdirSync('test-data/ground-truth')) {
+    const pGt = toPayload(gtOf(f.replace('.json', ''))).payload
+    const cGt = checkAll(pGt)
+    const sents = buildTemplateSentences(pGt, cGt)
+    const g = applyCitationGate(sents, pGt.tests.length)
+    assert.equal(g.tooManyDropped, false, `${f} template sentences pass citation gate`)
+    assert.equal(g.dropped, 0, `${f} zero template sentences dropped`)
+  }
+
+  // 2. End-to-end citation gate retry -> pass on 2nd try, and fallback on 2nd failure
+  const m3Input = {
+    lab_name: 'Demo Lab',
+    age_band: '40-49',
+    sex: 'Female' as const,
+    tests: [
+      { name: 'Total Cholesterol', value: 215, unit: 'mg/dL', lab_range: '< 200' },
+      { name: 'HDL Cholesterol', value: 48, unit: 'mg/dL', lab_range: '> 40' },
+    ],
+    lang: 'en' as const,
+  }
+
+  let citeTurn = 0
+  const citeRetryClient = {
+    models: {
+      generateContent: (async (req: { config?: Record<string, unknown> }) => {
+        const fcMode = (req.config?.toolConfig as { functionCallingConfig?: { mode?: string } } | undefined)?.functionCallingConfig?.mode
+        if (fcMode === FunctionCallingConfigMode.ANY) {
+          const fcs = [{ id: 'c1', name: 'get_verdict', args: { test_name: '*' } }]
+          return { text: '', functionCalls: fcs, candidates: [{ content: { role: 'model', parts: [{ functionCall: fcs[0] }] } }] }
+        }
+        citeTurn++
+        const body =
+          citeTurn === 1
+            ? JSON.stringify({
+                sentences: [
+                  { text: 'Here is a general overview with no test citation.', refs: [] },
+                  { text: 'Another uncited sentence.', refs: ['invalid'] },
+                ],
+                tests: [
+                  { name: 'Total Cholesterol', explanation: "Your result of 215 mg/dL is above your lab's range." },
+                  { name: 'HDL Cholesterol', explanation: "Your result of 48 mg/dL is within your lab's range." },
+                ],
+                questions: [
+                  'My Total Cholesterol is 215 mg/dL. How should we read this?',
+                  'My HDL Cholesterol is 48 mg/dL. Is this steady?',
+                  'Should we recheck Total Cholesterol at 215 mg/dL?',
+                ],
+              })
+            : JSON.stringify({
+                sentences: [
+                  { text: "Your Total Cholesterol result of 215 mg/dL is above your lab's range.", refs: ['t0'] },
+                  { text: "Your HDL Cholesterol result of 48 mg/dL is within your lab's range.", refs: ['t1'] },
+                  { text: 'Uncited trailing note.', refs: [] },
+                ],
+                tests: [
+                  { name: 'Total Cholesterol', explanation: "Your result of 215 mg/dL is above your lab's range." },
+                  { name: 'HDL Cholesterol', explanation: "Your result of 48 mg/dL is within your lab's range." },
+                ],
+                questions: [
+                  'My Total Cholesterol is 215 mg/dL. How should we read this?',
+                  'My HDL Cholesterol is 48 mg/dL. Is this steady?',
+                  'Should we recheck Total Cholesterol at 215 mg/dL?',
+                ],
+              })
+        return { text: body, candidates: [{ content: { role: 'model', parts: [{ text: body }] } }] }
+      }) as never,
+    },
+  }
+
+  const citeRes = await handleExplain(m3Input, { geminiClient: citeRetryClient, retryDelaysMs: [1] })
+  assert.equal(citeRes.path, 'retry', 'uncited 1st attempt must retry once')
+  assert.equal(citeTurn, 2)
+  const keptSents = (citeRes.en as { sentences: { text: string; refs: string[] }[] }).sentences
+  assert.equal(keptSents.length, 2, 'dropped the 1 uncited trailing sentence and kept the 2 valid-ref sentences')
+  assert.deepEqual(keptSents.map((s) => s.refs), [['t0'], ['t1']])
+
+  // 3. Missing context question: asks ONE short question for ambiguous Glucose (never guesses), none when already explicit
+  const ambigPayload = {
+    lab_name: 'City Lab',
+    age_band: null,
+    sex: null,
+    tests: [
+      { name: 'Blood Glucose', value: 108, unit: 'mg/dL', ref_low: 70, ref_high: 110, ref_text: '70-110', printed_flag: null },
+      { name: 'Hemoglobin', value: 12.4, unit: 'g/dL', ref_low: 12, ref_high: 16, ref_text: '12-16', printed_flag: null },
+    ],
+  }
+  // Before answering: ambiguous "Blood Glucose" does NOT guess ADA fasting borderline
+  assert.equal(checkTest(ambigPayload.tests[0], ambigPayload).outcome, 'no guideline for this test')
+  const q1 = detectMissingContext(ambigPayload)
+  assert.ok(q1 && q1.id === 'glucose_fasting', 'asks one short fasting question first')
+
+  const afterFasting = applyContextAnswer(ambigPayload, q1, 'fasting')
+  assert.equal(afterFasting.tests[0].name, 'Blood Glucose (FBS)')
+  assert.equal(checkTest(afterFasting.tests[0], afterFasting).rule_id, 'ADA-2026-FBS-BORDERLINE')
+
+  const afterRandom = applyContextAnswer(ambigPayload, q1, 'non_fasting')
+  assert.equal(afterRandom.tests[0].name, 'Blood Glucose (Random)')
+  assert.equal(checkTest(afterRandom.tests[0], afterRandom).outcome, 'no guideline for this test', 'non-fasting glucose never applies fasting thresholds')
+
+  // Explicit "Glucose Fasting (FBS)" + known sex & age asks ZERO questions
+  const r2Full = toPayload(gtOf('r2')).payload
+  assert.equal(detectMissingContext(r2Full), null)
+
+  // Missing sex with Hemoglobin only -> asks 1 short sex question
+  const hbMissingSex = {
+    lab_name: 'City Lab',
+    age_band: '30-39',
+    sex: null,
+    tests: [{ name: 'Hemoglobin', value: 12.4, unit: 'g/dL', ref_low: 12, ref_high: 16, ref_text: '12-16', printed_flag: null }],
+  }
+  const qSex = detectMissingContext(hbMissingSex)
+  assert.ok(qSex && qSex.id === 'hemoglobin_sex')
+  const hbMale = applyContextAnswer(hbMissingSex, qSex, 'Male')
+  assert.equal(checkTest(hbMale.tests[0], hbMale).rule_id, 'WHO-2024-HB-M-LOW')
+
+  console.log('m3 cited sentences, citation gate & context question ok')
+}
+
+// ---- Instant failover (12s timeout / 503 -> straight to fallback model, no 2nd attempt on main) ----
+{
+  const { getModels } = await import('../server/gemini')
+  const { handleExplain } = await import('../server/routes')
+  const { FunctionCallingConfigMode } = await import('@google/genai')
+
+  const savedMain = process.env.MODEL_MAIN
+  const savedFb = process.env.MODEL_FALLBACK
+  delete process.env.MODEL_MAIN
+  delete process.env.MODEL_FALLBACK
+  try {
+    assert.deepEqual(getModels(), { main: 'gemini-4-hydrogen', fallback: 'gemini-3.5-flash-lite' })
+
+    const callsByModel: string[] = []
+    const failoverClient = {
+      models: {
+        generateContent: (async (req: { model: string; config?: Record<string, unknown> }) => {
+          callsByModel.push(req.model)
+          if (req.model === 'gemini-4-hydrogen') {
+            throw new Error('ApiError: {"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}')
+          }
+          const fcMode = (req.config?.toolConfig as { functionCallingConfig?: { mode?: string } } | undefined)?.functionCallingConfig?.mode
+          if (fcMode === FunctionCallingConfigMode.ANY) {
+            const fcs = [{ id: 'f1', name: 'get_verdict', args: { test_name: '*' } }]
+            return { text: '', functionCalls: fcs, candidates: [{ content: { role: 'model', parts: [{ functionCall: fcs[0] }] } }] }
+          }
+          const body = JSON.stringify({
+            sentences: [{ text: "Your LDL Cholesterol result of 160 mg/dL is above your lab's range.", refs: ['t0'] }],
+            tests: [{ name: 'LDL Cholesterol', explanation: "Your result of 160 mg/dL is above your lab's range." }],
+            questions: [
+              'My LDL Cholesterol is 160 mg/dL. What might explain this?',
+              'Should we repeat LDL Cholesterol at 160 mg/dL?',
+              'How should we read LDL Cholesterol at 160 mg/dL?',
+            ],
+          })
+          return { text: body, candidates: [{ content: { role: 'model', parts: [{ text: body }] } }] }
+        }) as never,
+      },
+    }
+
+    const res = await handleExplain({
+      lab_name: 'Demo Lab',
+      age_band: '40-49',
+      sex: 'Male',
+      tests: [{ name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' }],
+      lang: 'en',
+    }, { geminiClient: failoverClient })
+    assert.equal(callsByModel.filter((m) => m === 'gemini-4-hydrogen').length, 1, 'no 2nd attempt on main model after 503')
+    assert.equal(res.model, 'gemini-3.5-flash-lite')
+    assert.equal(res.used_fallback, true)
+    assert.equal(res.path, 'first try')
+  } finally {
+    if (savedMain !== undefined) process.env.MODEL_MAIN = savedMain
+    if (savedFb !== undefined) process.env.MODEL_FALLBACK = savedFb
+  }
+  console.log('instant failover (503/timeout -> fallback) ok')
+}

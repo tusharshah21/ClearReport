@@ -1,8 +1,34 @@
-import { getGenerativeModel, InferenceMode, InferenceSource, type GenerativeModel } from 'firebase/ai'
-import { ai } from './firebase'
-import { config } from './remote'
-import { isDailyLimit, withFallback } from './retry'
+import { ApiError, postApi } from './api'
+import { isDailyLimit } from './retry'
 import { contextBlocks, fixFromRow, parseRow, rowFor, skippedRows, type TextLine } from './textrows'
+
+export type LanguageModelMonitorEvent = { loaded?: number; total?: number }
+export type LanguageModelMonitor = {
+  addEventListener(type: 'downloadprogress', listener: (e: LanguageModelMonitorEvent) => void): void
+}
+export type LanguageModelCreateOptions = {
+  expectedInputs?: { type: 'text' | 'image'; languages?: string[] }[]
+  expectedOutputs?: { type: 'text'; languages?: string[] }[]
+  monitor?: (m: LanguageModelMonitor) => void
+}
+export type LanguageModelPromptInput =
+  | string
+  | { role: 'user'; content: ({ type: 'text'; value: string } | { type: 'image'; value: ImageBitmapSource })[] }[]
+export type LanguageModelSession = {
+  prompt(input: LanguageModelPromptInput, options?: { responseConstraint?: object; signal?: AbortSignal }): Promise<string>
+  destroy?(): void
+}
+export type LanguageModelGlobal = {
+  availability(options?: LanguageModelCreateOptions): Promise<string>
+  create(options?: LanguageModelCreateOptions): Promise<LanguageModelSession>
+}
+
+declare global {
+  interface Window {
+    LanguageModel?: LanguageModelGlobal
+  }
+  const LanguageModel: LanguageModelGlobal | undefined
+}
 
 const num = { type: ['number', 'null'] }
 const str = { type: ['string', 'null'] }
@@ -51,10 +77,15 @@ export const PROMPTS: Record<Part, string> = {
 
 export type Mode = 'device' | 'cloud'
 // Shared with the availability check so it asks Chrome about exactly what extraction needs.
-export const DEVICE_CREATE_OPTIONS = {
-  expectedInputs: [{ type: 'text' as const, languages: ['en'] }, { type: 'image' as const }],
-  expectedOutputs: [{ type: 'text' as const, languages: ['en'] }],
+export const DEVICE_CREATE_OPTIONS: LanguageModelCreateOptions = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }, { type: 'image' }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
 }
+export const TEXT_CREATE_OPTIONS: LanguageModelCreateOptions = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
+}
+
 export const toB64 = (b: Blob) =>
   new Promise<string>((ok, fail) => {
     const r = new FileReader()
@@ -62,39 +93,91 @@ export const toB64 = (b: Blob) =>
     r.onerror = () => fail(r.error)
     r.readAsDataURL(b)
   })
-const cache = new Map<string, GenerativeModel>()
-export function model(mode: Mode, part: Part, name = config().model): GenerativeModel {
-  const key = mode === 'device' ? `device:${part}` : `cloud:${part}:${name}`
-  if (!cache.has(key)) {
-    cache.set(
-      key,
-      mode === 'device'
-        ? getGenerativeModel(ai, {
-            mode: InferenceMode.ONLY_ON_DEVICE,
-            onDeviceParams: {
-              createOptions: DEVICE_CREATE_OPTIONS,
-              promptOptions: { responseConstraint: SCHEMAS[part] },
-            },
-          })
-        : getGenerativeModel(ai, {
-            mode: InferenceMode.ONLY_IN_CLOUD,
-            inCloudParams: {
-              model: name, // Remote Config (cloud_model, or cloud_model_fallback when it is busy), defaults pinned in remote.ts
-              generationConfig: { responseMimeType: 'application/json', responseJsonSchema: SCHEMAS[part], temperature: 0 },
-            },
-          }),
-    )
+
+async function createDeviceSession(options: LanguageModelCreateOptions, onDownload?: (v: number) => void): Promise<LanguageModelSession> {
+  if (typeof LanguageModel === 'undefined') {
+    throw new Error("Chrome's built-in on-device AI is not available in this browser.")
   }
-  return cache.get(key)!
+  return LanguageModel.create({
+    ...options,
+    ...(onDownload
+      ? {
+          monitor(m) {
+            m.addEventListener('downloadprogress', (e) => {
+              const frac = typeof e.loaded === 'number' ? (e.total && e.total > 1 ? e.loaded / e.total : e.loaded) : 0
+              onDownload(Math.min(1, Math.max(0, frac)))
+            })
+          },
+        }
+      : {}),
+  })
 }
 
-export type Call = { part: Part; source: string | null; latency_ms: number; output_chars: number; ok: boolean; error?: string; raw?: string; retries?: number; model?: string }
-export type Run = { report: string; mode: Mode; strategy: 'single' | 'split' | 'pages' | 'rows'; at: string; latency_ms: number; output_chars: number; ok: boolean; calls: Call[]; output: unknown; page_strategies?: (string | null)[]; skipped_pages?: number[]; trust?: unknown[]; sent?: string[] }
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
+async function promptDeviceText(prompt: string, text: string, schema: object, timeoutMs: number): Promise<string> {
+  const session = await createDeviceSession(TEXT_CREATE_OPTIONS)
+  try {
+    return await withTimeout(session.prompt([prompt, text].join('\n\n'), { responseConstraint: schema }), timeoutMs, `on-device call took over ${Math.round(timeoutMs / 1000)} s`)
+  } finally {
+    session.destroy?.()
+  }
+}
+
+export async function initDeviceImageModel(onDownload?: (v: number) => void): Promise<void> {
+  const session = await createDeviceSession(DEVICE_CREATE_OPTIONS, onDownload)
+  session.destroy?.()
+}
+
+export type Call = {
+  part: Part
+  source: string | null
+  latency_ms: number
+  output_chars: number
+  ok: boolean
+  error?: string
+  status?: number
+  code?: string
+  raw?: string
+  retries?: number
+  model?: string
+}
+export type Run = {
+  report: string
+  mode: Mode
+  strategy: 'single' | 'split' | 'pages' | 'rows'
+  at: string
+  latency_ms: number
+  output_chars: number
+  ok: boolean
+  calls: Call[]
+  output: unknown
+  page_strategies?: (string | null)[]
+  skipped_pages?: number[]
+  trust?: unknown[]
+  sent?: string[]
+}
 type Image = { mimeType: string; data: string }
 type Out = { lab_name?: unknown; pii?: Record<string, unknown>; tests?: unknown[] }
 
 // Cloud pages run 3 at a time; on-device stays one at a time (one local session, and a device failure must never be hidden by parallel work).
 const CONCURRENCY: Record<Mode, number> = { cloud: 3, device: 1 }
+
+function stopSplitting(c: Call | undefined): boolean {
+  if (!c) return false
+  if (c.code === 'DAILY_LIMIT' || isDailyLimit(c.error)) return true
+  return c.status === 422 || c.status === 429 || c.status === 413 || c.status === 403
+}
 
 // One call per page (single, then split if that fails, always the same mode), merged in page order.
 // Header fields take the first non-null value across pages; test rows are concatenated.
@@ -107,10 +190,10 @@ export async function extractDoc(report: string, mode: Mode, pages: Image[], onP
     while (!failed && next < pages.length) {
       const i = next++
       let r = await extract(report, mode, 'single', pages[i])
-      if (!r.ok && !isDailyLimit(r.calls.at(-1)?.error)) { // daily quota reached: the split would only spend more
+      if (!r.ok && !stopSplitting(r.calls.at(-1))) {
         const first = r
         r = await extract(report, mode, 'split', pages[i])
-        r = { ...r, calls: [...first.calls, ...r.calls], latency_ms: first.latency_ms + r.latency_ms, output_chars: first.output_chars + r.output_chars } // keep why single failed
+        r = { ...r, calls: [...first.calls, ...r.calls], latency_ms: first.latency_ms + r.latency_ms, output_chars: first.output_chars + r.output_chars }
       }
       runs[i] = r
       if (!r.ok) failed = true
@@ -124,67 +207,125 @@ export async function extractDoc(report: string, mode: Mode, pages: Image[], onP
   const pii: Record<string, unknown> = {}
   for (const o of outs) for (const [k, v] of Object.entries(o.pii ?? {})) pii[k] ??= v ?? undefined
   return {
-    report, mode, strategy: 'pages', at: new Date().toISOString(), ok,
+    report,
+    mode,
+    strategy: 'pages',
+    at: new Date().toISOString(),
+    ok,
     calls: runs.flatMap((r) => r?.calls ?? []),
     page_strategies: runs.map((r) => r?.strategy ?? null),
-    latency_ms: Math.round(performance.now() - t0), // wall-clock time; pages overlap, so this is less than the sum of call latencies
+    latency_ms: Math.round(performance.now() - t0),
     output_chars: runs.reduce((s, r) => s + (r?.output_chars ?? 0), 0),
-    output: ok ? { lab_name: outs.map((o) => o.lab_name).find((v) => v) ?? null, pii: Object.fromEntries(Object.entries(pii).map(([k, v]) => [k, v ?? null])), tests: outs.flatMap((o, i) => (o.tests ?? []).map((t) => ({ ...(t as object), page: i }))) } : null,
+    output: ok
+      ? {
+          lab_name: outs.map((o) => o.lab_name).find((v) => v) ?? null,
+          pii: Object.fromEntries(Object.entries(pii).map(([k, v]) => [k, v ?? null])),
+          tests: outs.flatMap((o, i) => (o.tests ?? []).map((t) => ({ ...(t as object), page: i }))),
+        }
+      : null,
   }
 }
 
-// Busy or rate-limited cloud ("[500 ] This model is currently experiencing high demand", 503, 429): retried with backoff,
-// then the fallback model once (retry.ts), before the two-call split, which would only add load. Never retried on device
-// (no cloud involved, and errors there are not load).
+type ExtractApiResponse = { json: Record<string, unknown>; model: string; output_chars: number; retries?: number }
+
 async function call(mode: Mode, part: Part, image: Image): Promise<{ c: Call; json?: Record<string, unknown> }> {
-  if (mode !== 'cloud') { const r = await callOnce(mode, part, image); return { ...r, c: { ...r.c, retries: 0 } } }
-  let attempts = 0, last: { c: Call; json?: Record<string, unknown> } | null = null
-  try {
-    const { value } = await withFallback(`cloud extraction (${part})`, { main: config().model, fallback: config().fallback }, async (m) => {
-      attempts++
-      const r = await callOnce(mode, part, image, m)
-      if (!r.c.ok) { last = r; throw new Error(r.c.error) }
-      return r
-    })
-    return { ...value, c: { ...value.c, retries: attempts - 1 } }
-  } catch {
-    const r = last as unknown as { c: Call; json?: Record<string, unknown> }
-    return { ...r, c: { ...r.c, retries: attempts - 1 } }
-  }
+  return callOnce(mode, part, image)
 }
 
-async function callOnce(mode: Mode, part: Part, image: Image, name?: string): Promise<{ c: Call; json?: Record<string, unknown> }> {
+async function callOnce(mode: Mode, part: Part, image: Image): Promise<{ c: Call; json?: Record<string, unknown> }> {
   const t0 = performance.now()
-  try {
-    const res = await model(mode, part, name).generateContent([PROMPTS[part], { type: 'inlineData', inlineData: { mimeType: image.mimeType, data: image.data } }])
-    const raw = res.response.text()
-    const c: Call = { part, source: res.response.inferenceSource ?? null, latency_ms: Math.round(performance.now() - t0), output_chars: raw.length, ok: true, raw, ...(mode === 'cloud' ? { model: name ?? config().model } : {}) }
-    // ONLY_ON_DEVICE already makes the SDK throw instead of falling back; this catches it if that ever changes.
-    const expected = mode === 'device' ? InferenceSource.ON_DEVICE : InferenceSource.IN_CLOUD
-    if (c.source !== expected) return { c: { ...c, ok: false, error: `served by ${c.source}, expected ${expected}` } }
+  if (mode === 'cloud') {
     try {
-      return { c, json: JSON.parse(raw) }
+      const res = await postApi<ExtractApiResponse>('/api/extract', {
+        part,
+        mimeType: image.mimeType,
+        data: image.data,
+      })
+      return {
+        c: {
+          part,
+          source: 'in_cloud',
+          latency_ms: Math.round(performance.now() - t0),
+          output_chars: res.output_chars,
+          ok: true,
+          model: res.model,
+          retries: res.retries ?? 0,
+        },
+        json: res.json,
+      }
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : undefined
+      const code = err instanceof ApiError ? err.code : undefined
+      const msg = err instanceof Error ? err.message : String(err)
+      return {
+        c: {
+          part,
+          source: null,
+          latency_ms: Math.round(performance.now() - t0),
+          output_chars: 0,
+          ok: false,
+          error: msg,
+          retries: 0,
+          ...(status !== undefined ? { status } : {}),
+          ...(code !== undefined ? { code } : {}),
+        },
+      }
+    }
+  }
+
+  // On-device multimodal extraction via Chrome's built-in LanguageModel API. Never touches the cloud.
+  let session: LanguageModelSession | null = null
+  let bitmap: ImageBitmap | null = null
+  try {
+    const bin = atob(image.data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }))
+    session = await createDeviceSession(DEVICE_CREATE_OPTIONS)
+    const raw = await session.prompt(
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', value: PROMPTS[part] },
+            { type: 'image', value: bitmap },
+          ],
+        },
+      ],
+      { responseConstraint: SCHEMAS[part] },
+    )
+    const c: Call = { part, source: 'on_device', latency_ms: Math.round(performance.now() - t0), output_chars: raw.length, ok: true, raw, retries: 0 }
+    try {
+      return { c, json: JSON.parse(raw) as Record<string, unknown> }
     } catch (e) {
       return { c: { ...c, ok: false, error: `JSON parse: ${(e as Error).message}` } }
     }
   } catch (e) {
-    return { c: { part, source: null, latency_ms: Math.round(performance.now() - t0), output_chars: 0, ok: false, error: String(e) } }
+    const msg = e instanceof Error ? e.message : String(e)
+    return { c: { part, source: null, latency_ms: Math.round(performance.now() - t0), output_chars: 0, ok: false, error: msg, retries: 0 } }
+  } finally {
+    bitmap?.close()
+    session?.destroy?.()
   }
 }
 
 export async function extract(report: string, mode: Mode, strategy: Run['strategy'], image: Image): Promise<Run> {
-  // Split = two calls with the SAME mode (a device retry never touches the cloud) and the same SCHEMAS
-  // objects that model() passes to responseConstraint (device) and responseJsonSchema (cloud).
+  // Split = two calls with the SAME mode (a device retry never touches the cloud) and the same SCHEMAS.
   const parts: Part[] = strategy === 'single' ? ['full'] : ['header', 'tests']
   const results = []
   for (const p of parts) {
-    results.push(await call(mode, p, image)) // sequential: one on-device session at a time
-    if (isDailyLimit(results.at(-1)!.c.error)) break // stop at once
+    results.push(await call(mode, p, image))
+    if (stopSplitting(results.at(-1)!.c)) break
   }
   const calls = results.map((r) => r.c)
   const ok = calls.every((c) => c.ok)
   return {
-    report, mode, strategy, at: new Date().toISOString(), ok, calls,
+    report,
+    mode,
+    strategy,
+    at: new Date().toISOString(),
+    ok,
+    calls,
     latency_ms: calls.reduce((s, c) => s + c.latency_ms, 0),
     output_chars: calls.reduce((s, c) => s + c.output_chars, 0),
     output: ok ? Object.assign({}, ...results.map((r) => r.json)) : null,
@@ -192,43 +333,49 @@ export async function extract(report: string, mode: Mode, strategy: Run['strateg
 }
 
 // ---- Path 2 helper: the on-device model points out personal details in OCR lines that are not result rows ----
-// ONLY_ON_DEVICE; the OCR text never goes to the cloud (a cloud answer is treated as a failure). Suggestions only.
+// On-device only; the OCR text never goes to the cloud. Suggestions only.
 const PII_KINDS = ['patient_name', 'patient_id', 'phone', 'address', 'doctor_name', 'date_of_birth']
 const PII_SCHEMA = {
-  type: 'object', required: ['found'],
-  properties: { found: { type: 'array', items: { type: 'object', required: ['line', 'text', 'kind'], properties: { line: { type: 'integer' }, text: { type: 'string' }, kind: { type: 'string', enum: PII_KINDS } } } } },
+  type: 'object',
+  required: ['found'],
+  properties: {
+    found: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['line', 'text', 'kind'],
+        properties: { line: { type: 'integer' }, text: { type: 'string' }, kind: { type: 'string', enum: PII_KINDS } },
+      },
+    },
+  },
 }
 const PII_PROMPT = `Below are numbered lines from the header, footer and signature areas of a blood test report, read by OCR (expect typos).
 List every piece of personal information about the patient, and the referring doctor's name, even when it has no label:
 patient name, patient ID / registration / sample / UHID number, phone number, the patient's home address, doctor's name, date of birth.
 Do not list the lab's own name, address, phone or website, report or collection dates, test names, results, or label words like "Name:".
 For each item give the line number and the exact words as printed on that line.`
-let piiModelInstance: GenerativeModel | null = null
-const piiModel = () => (piiModelInstance ??= getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: { createOptions: TEXT_CREATE_OPTIONS, promptOptions: { responseConstraint: PII_SCHEMA } } }))
+
 export type PiiFind = { line: number; text: string; kind: string }
 export async function findPersonal(lines: string[]): Promise<{ found: PiiFind[]; calls: number; ms: number }> {
   const t0 = performance.now()
-  // ponytail: at most 60 lines in two calls; a page with more header/footer text than that is cut, rules still cover it.
-  const take = lines.slice(0, 60), size = take.length > 30 ? Math.ceil(take.length / 2) : take.length
+  // At most 60 lines in two calls; a page with more header/footer text than that is cut, rules still cover it.
+  const take = lines.slice(0, 60)
+  const size = take.length > 30 ? Math.ceil(take.length / 2) : take.length
   const found: PiiFind[] = []
   let calls = 0
   for (let i = 0; i < take.length; i += size) {
     calls++
-    const res = await Promise.race([
-      piiModel().generateContent([PII_PROMPT, take.slice(i, i + size).map((l, k) => `${i + k + 1}. ${l}`).join('\n')]),
-      new Promise<never>((_, no) => setTimeout(() => no(new Error('on-device call took over 120 s')), 120_000)),
-    ])
-    if (res.response.inferenceSource !== InferenceSource.ON_DEVICE) throw new Error(`served by ${res.response.inferenceSource}, expected on_device`)
-    found.push(...((JSON.parse(res.response.text()) as { found?: PiiFind[] }).found ?? []))
+    const numbered = take
+      .slice(i, i + size)
+      .map((l, k) => `${i + k + 1}. ${l}`)
+      .join('\n')
+    const raw = await promptDeviceText(PII_PROMPT, numbered, PII_SCHEMA, 120_000)
+    found.push(...((JSON.parse(raw) as { found?: PiiFind[] }).found ?? []))
   }
   return { found, calls, ms: Math.round(performance.now() - t0) }
 }
 
 // ---- Path 1: on-device model on TEXT rows (textrows.ts removes identity text before this is called) ----
-export const TEXT_CREATE_OPTIONS = {
-  expectedInputs: [{ type: 'text' as const, languages: ['en'] }],
-  expectedOutputs: [{ type: 'text' as const, languages: ['en'] }],
-}
 const ROWS_PROMPT = `Each line below is one row of text from a blood test report table; "|" separates columns.
 Extract every test result row as JSON. Skip headings, method names, notes and comments.
 ${RULES.split('\nlegible:')[0]}
@@ -238,24 +385,36 @@ A test's name, its value and unit, and its reference range may be on the same li
 Extract every test result as JSON, matching each value with its own name and range. Skip headings, method names, notes and comments.
 ${RULES.split('\nlegible:')[0]}
 legible: always true (this is printed text, not a photo).`
-let rowsModel: GenerativeModel | null = null
-export const textModel = () =>
-  (rowsModel ??= getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: { createOptions: TEXT_CREATE_OPTIONS, promptOptions: { responseConstraint: SCHEMAS.tests } } }))
 
 // Warm-up, started when the user picks Path 1 or uploads a text PDF: download if needed, then one tiny call through
-// Firebase AI Logic so Chrome loads the model into memory. The SDK opens a new session per call but keeps the last one
-// alive, which keeps the model loaded for the real calls. No report text is in this call.
+// Chrome's built-in LanguageModel API so weights stay loaded in memory for the real calls. No report text is in this call.
 let warm: Promise<void> | null = null
+let warmSession: LanguageModelSession | null = null
 export const warmText = (onDownload?: (v: number) => void) =>
-  (warm ??= textModel().initializeDeviceModel(onDownload)
-    .then(() => textModel().generateContent('Reply with an empty list of tests.'))
-    .then(() => {}, (e) => { warm = null; throw e }))
+  (warm ??= (async () => {
+    const s = await createDeviceSession(TEXT_CREATE_OPTIONS, onDownload)
+    await s.prompt('Reply with an empty list of tests.', { responseConstraint: SCHEMAS.tests })
+    warmSession = s
+  })().catch((e) => {
+    warmSession?.destroy?.()
+    warmSession = null
+    warm = null
+    throw e
+  }))
 
 // Path 1. The deterministic parser (textrows.ts) reads every row it is sure about; only the rest go to the on-device
-// model, grouped per page, one call at a time, always ONLY_ON_DEVICE (never the cloud). Each test records its method.
-export async function extractRows(report: string, batches: { page: number; text: string }[], local: { age: string | null; sex: string | null; lab_name?: string | null; lines?: TextLine[] }, onProgress?: (done: number, total: number) => void, beforeModel?: () => Promise<unknown>, parser = true): Promise<Run> {
+// model, grouped per page, one call at a time, always on-device (never the cloud). Each test records its method.
+export async function extractRows(
+  report: string,
+  batches: { page: number; text: string }[],
+  local: { age: string | null; sex: string | null; lab_name?: string | null; lines?: TextLine[] },
+  onProgress?: (done: number, total: number) => void,
+  beforeModel?: () => Promise<unknown>,
+  parser = true,
+): Promise<Run> {
   const t0 = performance.now()
-  const calls: Call[] = [], tests: { page: number; [k: string]: unknown }[] = []
+  const calls: Call[] = []
+  const tests: { page: number; [k: string]: unknown }[] = []
   const left: { page: number; rows: string[] }[] = []
   for (const b of batches)
     for (const r of b.text.split('\n')) {
@@ -269,19 +428,15 @@ export async function extractRows(report: string, batches: { page: number; text:
     }
   const ask = async (text: string, prompt = ROWS_PROMPT): Promise<{ name: string; [k: string]: unknown }[] | null> => {
     const t1 = performance.now()
-    let c: Call, out: { name: string; [k: string]: unknown }[] | null = null
+    let c: Call
+    let out: { name: string; [k: string]: unknown }[] | null = null
     try {
-      // ponytail: a hung on-device call (seen once, 9+ min on one batch) is abandoned after 180 s, not cancelled; the first call of a session alone can take 100 s.
-      const res = await Promise.race([
-        textModel().generateContent([prompt, text]),
-        new Promise<never>((_, no) => setTimeout(() => no(new Error('on-device call took over 180 s')), 180_000)),
-      ])
-      const raw = res.response.text()
-      c = { part: 'tests', source: res.response.inferenceSource ?? null, latency_ms: Math.round(performance.now() - t1), output_chars: raw.length, ok: true, raw }
-      if (c.source !== InferenceSource.ON_DEVICE) c = { ...c, ok: false, error: `served by ${c.source}, expected on_device` }
-      else out = (JSON.parse(raw) as { tests?: { name: string }[] }).tests ?? []
+      const raw = await promptDeviceText(prompt, text, SCHEMAS.tests, 180_000)
+      c = { part: 'tests', source: 'on_device', latency_ms: Math.round(performance.now() - t1), output_chars: raw.length, ok: true, raw }
+      out = (JSON.parse(raw) as { tests?: { name: string }[] }).tests ?? []
     } catch (e) {
-      c = { part: 'tests', source: null, latency_ms: Math.round(performance.now() - t1), output_chars: 0, ok: false, error: String(e) }
+      const msg = e instanceof Error ? e.message : String(e)
+      c = { part: 'tests', source: null, latency_ms: Math.round(performance.now() - t1), output_chars: 0, ok: false, error: msg }
     }
     calls.push(c)
     return c.ok ? out : null
@@ -294,20 +449,28 @@ export async function extractRows(report: string, batches: { page: number; text:
     const blocks = contextBlocks(local.lines.filter((l) => left.some((b) => b.page === l.page)), (r) => unread.has(r))
     for (const [i, b] of blocks.entries()) {
       const got = await ask(b.lines.join('\n'), BLOCK_PROMPT)
-      if (!got) { ok = false; break } // a failed private read is reported, never retried in the cloud
-      // The flag comes from the model here (the line rowFor finds may be the name line, which has no flag on it).
-      // Flow then keeps it only if the PDF prints that flag beside the value (keepPrintedFlags in trust.ts).
-      tests.push(...got.map((t) => ({ ...fixFromRow(t, rowFor(t.name, b.lines), local.sex), printed_flag: t.printed_flag === 'H' || t.printed_flag === 'L' ? t.printed_flag : null, page: b.page, method: 'model' })))
+      if (!got) {
+        ok = false
+        break
+      } // a failed private read is reported, never retried in the cloud
+      tests.push(
+        ...got.map((t) => ({
+          ...fixFromRow(t, rowFor(t.name, b.lines), local.sex),
+          printed_flag: t.printed_flag === 'H' || t.printed_flag === 'L' ? t.printed_flag : null,
+          page: b.page,
+          method: 'model',
+        })),
+      )
       onProgress?.(i + 1, blocks.length)
     }
     left.length = 0
   }
   for (const [i, b] of left.entries()) {
     const got = await ask(b.rows.join('\n'))
-    if (!got) { ok = false; break } // a failed private read is reported, never retried in the cloud
-    // The small model sometimes returns only the first rows of a batch (and skipped the same rows again when re-sent
-    // together): send each skipped row on its own. A row it still cannot read is kept with a blank value and
-    // legible: false, so the review screen asks the user to check it (with the PDF-text suggestion); never dropped.
+    if (!got) {
+      ok = false
+      break
+    } // a failed private read is reported, never retried in the cloud
     for (const r of skippedRows(b.rows, got.map((t) => t.name))) {
       const more = (await ask(r))?.filter((t) => rowFor(t.name, [r]))
       got.push(...(more?.length ? more : [{ name: r.split(' | ')[0], value: null, unit: null, ref_low: null, ref_high: null, ref_text: null, printed_flag: null, legible: false }]))
@@ -317,7 +480,12 @@ export async function extractRows(report: string, batches: { page: number; text:
   }
   tests.sort((a, b) => a.page - b.page) // stable: parser rows keep their order, model rows follow on the same page
   return {
-    report, mode: 'device', strategy: 'rows', at: new Date().toISOString(), ok, calls,
+    report,
+    mode: 'device',
+    strategy: 'rows',
+    at: new Date().toISOString(),
+    ok,
+    calls,
     latency_ms: Math.round(performance.now() - t0),
     output_chars: calls.reduce((s, c) => s + c.output_chars, 0),
     // Identity never went to the model; age and sex were read locally and only become an age band and sex later.

@@ -1,14 +1,11 @@
 import { useState } from 'react'
-import { setLogLevel } from 'firebase/app'
 import { guessCorners, straighten } from './crop'
-import { extract, extractDoc, extractRows, findPersonal, model, textModel, toB64, warmText, type Mode, type Run } from './extract'
+import { extract, extractDoc, extractRows, findPersonal, initDeviceImageModel, toB64, warmText, type Mode, type Run } from './extract'
 import { aiBoxes, mergePasses, missingCore, nonResultLines, ocrWords, resultLine, suggestMasks, type Suggestion } from './masks'
 import { isPdf, pdfPages } from './pdf'
 import { toLines, type Word } from './textlayer'
 import { contextBlocks, rowsForModel } from './textrows'
 import { keepPrintedFlags, trustOf } from './trust'
-
-setLogLevel('debug') // SDK logs why on-device was or wasn't used
 
 const SYNTHETIC = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r1-photo', 'r6-photo']
 // Public sample PDFs published by Dr Lal PathLabs (dummy patients), kept locally in test-data/real-samples/.
@@ -50,9 +47,6 @@ async function loadSynthetic(id: string): Promise<Img> {
   return { name: id, synthetic: true, ...(await toPages(blob)) }
 }
 
-// Chrome's Prompt API global, read directly only for the status panel.
-declare const LanguageModel: { availability(o: object): Promise<string> } | undefined
-
 export default function Spike() {
   const [log, setLog] = useState<string[]>([])
   const [img, setImg] = useState<Img | null>(null)
@@ -63,19 +57,19 @@ export default function Spike() {
   async function checkStatus() {
     say(`UA: ${navigator.userAgent}`)
     if (typeof LanguageModel === 'undefined') return say('LanguageModel global: MISSING (Prompt API not exposed in this browser)')
-    for (const inputs of [[{ type: 'text', languages: ['en'] }], [{ type: 'text', languages: ['en'] }, { type: 'image' }]])
+    for (const inputs of [[{ type: 'text' as const, languages: ['en'] }], [{ type: 'text' as const, languages: ['en'] }, { type: 'image' as const }]])
       say(`LanguageModel.availability(${inputs.map((i) => i.type).join('+')}): ${await LanguageModel.availability({ expectedInputs: inputs })}`)
   }
 
   async function initDevice() {
     setBusy(true)
-    say('initializeDeviceModel() called from click')
+    say('initDevice() called from click')
     try {
-      await model('device', 'full').initializeDeviceModel((p) => say(`download progress: ${(p * 100).toFixed(1)}%`))
-      await textModel().initializeDeviceModel(() => {})
-      say('initializeDeviceModel() resolved: on-device model ready')
+      await initDeviceImageModel((p) => say(`download progress: ${(p * 100).toFixed(1)}%`))
+      await warmText((p) => say(`text model download progress: ${(p * 100).toFixed(1)}%`))
+      say('initDevice() resolved: on-device model ready')
     } catch (e) {
-      say(`initializeDeviceModel() FAILED: ${e}`)
+      say(`initDevice() FAILED: ${e}`)
     }
     await checkStatus()
     setBusy(false)

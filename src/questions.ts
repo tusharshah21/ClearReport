@@ -55,8 +55,22 @@ export function fixUnits(s: string, p: Payload): string {
   }
   return s
 }
-export const fixUnitsIn = <E extends { summary: string; tests: { name: string; explanation: string }[]; questions: string[] }>(e: E, p: Payload): E => ({
-  ...e, summary: fixUnits(e.summary, p), tests: e.tests.map((t) => ({ ...t, explanation: fixUnits(t.explanation, p) })), questions: e.questions.map((q) => fixUnits(q, p)),
+export const fixUnitsIn = <
+  E extends {
+    summary: string
+    sentences?: { text: string; refs: string[] }[]
+    tests: { name: string; explanation: string }[]
+    questions: string[]
+  },
+>(
+  e: E,
+  p: Payload,
+): E => ({
+  ...e,
+  summary: fixUnits(e.summary, p),
+  ...(e.sentences ? { sentences: e.sentences.map((s) => ({ ...s, text: fixUnits(s.text, p) })) } : {}),
+  tests: e.tests.map((t) => ({ ...t, explanation: fixUnits(t.explanation, p) })),
+  questions: e.questions.map((q) => fixUnits(q, p)),
 })
 
 // ---- Grammar of AI-written questions: "My Triglycerides are 188 mg/dL" becomes "My Triglycerides result is 188 mg/dL",

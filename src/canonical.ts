@@ -19,7 +19,7 @@ export const ALIASES: Record<string, string[]> = {
   ldl: ['ldl cholesterol', 'ldl', 'ldl c', 'ldl cholesterol calculated', 'ldl cholesterol direct'],
   vldl: ['vldl cholesterol', 'vldl', 'vldl c', 'vldl cholesterol calculated'],
   tc_hdl_ratio: ['total cholesterol hdl ratio', 'tc hdl ratio', 'cholesterol hdl ratio', 'chol hdl ratio'],
-  fasting_glucose: ['glucose fasting', 'fasting glucose', 'fbs', 'fasting blood sugar', 'blood sugar fasting', 'fasting plasma glucose', 'fpg', 'plasma glucose fasting'],
+  fasting_glucose: ['glucose fasting', 'fasting glucose', 'fbs', 'fasting blood sugar', 'blood sugar fasting', 'blood glucose fasting', 'serum glucose fasting', 'fasting plasma glucose', 'fpg', 'plasma glucose fasting'],
   hba1c: ['hba1c', 'a1c', 'glycosylated hemoglobin', 'glycated hemoglobin', 'glycohemoglobin'],
   eag: ['estimated average glucose', 'eag', 'mean blood glucose', 'mean plasma glucose'],
   t3: ['total t3', 't3', 't3 total', 'triiodothyronine', 'total triiodothyronine'],

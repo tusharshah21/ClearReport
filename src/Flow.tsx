@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ApiError, clearSentLog } from './api'
 import { guessCorners, straighten, type Quad } from './crop'
 import { extractDoc, extractRows, findPersonal, TEXT_CREATE_OPTIONS, toB64, warmText, type Run } from './extract'
 import { explain, type Explained } from './explain'
@@ -19,7 +20,6 @@ import { keepPrintedFlags, trustOf } from './trust'
 // Images (one per page; a PDF is rendered to one PNG per page) live only in memory (Blob + object URL) for the life of one report. Nothing is written
 // to storage, logged, or sent anywhere except the single extraction request of the chosen path.
 
-declare const LanguageModel: { availability(o: object): Promise<string> } | undefined
 type Avail = 'checking' | 'available' | 'downloadable' | 'downloading' | 'unavailable' | 'no-api' | 'error'
 type Path = 1 | 2 | 3
 type Img = { blob: Blob; url: string; w: number; h: number }
@@ -53,7 +53,7 @@ async function reencode(src: Blob, boxes: Box[] = []): Promise<Img> {
   g.fillStyle = tok('mask-black')
   for (const b of boxes) g.fillRect(b.x * c.width, b.y * c.height, b.w * c.width, b.h * c.height) // burned into pixels
   // PDF pages stay PNG: JPEG artifacts around watermarks made the model mark far more values unreadable (WM14: 20 rows vs 1).
-  const type = src.type === 'image/png' ? 'image/png' : 'image/jpeg'
+  const type: 'image/png' | 'image/jpeg' | 'image/webp' = src.type === 'image/png' ? 'image/png' : src.type === 'image/webp' ? 'image/webp' : 'image/jpeg'
   const blob = await new Promise<Blob>((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error('encode failed'))), type, 0.92))
   return { blob, url: URL.createObjectURL(blob), w: c.width, h: c.height }
 }
@@ -343,7 +343,9 @@ export default function Flow() {
   const [consent, setConsent] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
-  const limited = isDailyLimit(error) // free-tier daily quota reached: no "Try again" until it resets
+  const [errorMeta, setErrorMeta] = useState<{ status: number; code?: string } | null>(null)
+  const limited = errorMeta?.code === 'DAILY_LIMIT' || error.includes(LIMIT_REACHED) || isDailyLimit(error) // free-tier daily quota reached: no "Try again" until it resets
+  const apiUserNotice = !!errorMeta && (errorMeta.status === 422 || errorMeta.status === 429 || errorMeta.status === 413 || errorMeta.status === 403)
   const noResults = error.endsWith(NO_RESULTS) // the file was read but holds no test results: only "Start over"
   const [result, setResult] = useState<Result | null>(null)
   const [pageWords, setPageWords] = useState<(Word[] | null)[]>([]) // PDF text layer per page; null for photos. Local only.
@@ -418,8 +420,9 @@ export default function Flow() {
   }
 
   function reset() {
+    clearSentLog()
     for (const i of [...(original ?? []), ...(toSend ?? [])]) URL.revokeObjectURL(i.url)
-    setOriginal(null); setToSend(null); setMasks([]); setPageWords([]); setSuggest([]); setOcrLines([]); setSkipped([]); setConsent(false); setError(''); setResult(null); setApproved(null); setExplained(null); setProgress(''); setPath(null); setCropped(false); setStep('choose')
+    setOriginal(null); setToSend(null); setMasks([]); setPageWords([]); setSuggest([]); setOcrLines([]); setSkipped([]); setConsent(false); setError(''); setErrorMeta(null); setResult(null); setApproved(null); setExplained(null); setProgress(''); setPath(null); setCropped(false); setStep('choose')
     if (sample) { setSample(false); history.replaceState(null, '', '/app') } // Start over means your own report
   }
 
@@ -427,6 +430,7 @@ export default function Flow() {
     setPath(p)
     setConsent(false) // consent is per report, per choice; never carried over
     setError('')
+    setErrorMeta(null)
     // Must start from this click when a download is needed: Chrome only allows it after a user gesture.
     if (p === 1) startWarm()
     if (sampleLoading.current) { pendingPath.current = p; return } // stays here under "Loading the sample report..."
@@ -543,10 +547,15 @@ export default function Flow() {
   async function read(words: (Word[] | null)[], go: () => Promise<Run>) {
     setStep('extracting')
     setError('')
+    setErrorMeta(null)
     try {
       const r = await go()
       setProgress('')
-      if (!r.ok) throw new Error(r.calls.find((c) => !c.ok)?.error ?? 'unknown error')
+      if (!r.ok) {
+        const bad = r.calls.find((c) => !c.ok)
+        if (bad?.status !== undefined) throw new ApiError(bad.error ?? 'Request could not be completed.', bad.status, bad.code)
+        throw new Error(bad?.error ?? 'unknown error')
+      }
       const rows = ((r.output as { tests?: [] })?.tests ?? []) as Parameters<typeof trustOf>[0]
       if (!rows.length) throw new Error(NO_RESULTS) // never an empty results table with Approve enabled
       const trust = trustOf(rows, words)
@@ -555,7 +564,8 @@ export default function Flow() {
       setResult({ ...toPayload(output), run: r, trust })
       setStep('review')
     } catch (e) {
-      setError(String(e))
+      setError(e instanceof Error ? e.message : String(e))
+      setErrorMeta(e instanceof ApiError ? { status: e.status, code: e.code } : null)
       setStep('failed')
     }
   }
@@ -772,8 +782,8 @@ export default function Flow() {
         {step === 'failed' && (
           <section className="card" aria-labelledby="failed-title" style={{ borderColor: 'var(--error-border)' }}>
             <h2 id="failed-title">{noResults ? 'We found no test results in this file' : path === 1 ? 'Private reading did not work on this device' : 'We could not read your report this time'}</h2>
-            <p>{noResults ? "It doesn't look like a blood test report, so there is nothing to explain and nothing was saved. Please check that you added your lab report." : path === 1 ? 'Nothing was sent anywhere. You can choose another way to continue.' : limited ? `${LIMIT_REACHED} Nothing was saved. ${LIMIT_AFTER}` : 'Nothing was saved. This is usually a network problem; trying again often works.'}</p>
-            {!noResults && <details className="mini"><summary>Technical details</summary><p className="muted small">{error}</p></details>}
+            <p role="alert">{noResults ? "It doesn't look like a blood test report, so there is nothing to explain and nothing was saved. Please check that you added your lab report." : path === 1 ? 'Nothing was sent anywhere. You can choose another way to continue.' : apiUserNotice ? error : limited ? `${LIMIT_REACHED} Nothing was saved. ${LIMIT_AFTER}` : 'Nothing was saved. This is usually a network problem; trying again often works.'}</p>
+            {!noResults && !apiUserNotice && <details className="mini"><summary>Technical details</summary><p className="muted small">{error}</p></details>}
             <div className="actions">
               {noResults ? null : path === 1 ? (
                 <>
