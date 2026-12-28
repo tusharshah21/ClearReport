@@ -693,7 +693,7 @@ export default function Flow() {
                 <div className="path unavailable" data-testid="path3-paused" role="group" aria-labelledby="p3-off">
                   <span className="tag off">Paused</span>
                   <h3 id="p3-off">Send the full report</h3>
-                  <p>Paused while ClearReport runs on Google's free tier.</p>
+                  <p>Coming soon.</p>
                 </div>
               )}
             </div>
