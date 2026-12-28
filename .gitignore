@@ -1,0 +1,37 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+.env
+
+# per-run extraction output (may contain project ids in error text)
+test-data/runs/
+# Dr Lal PathLabs sample PDFs: download locally (see ground-truth/WM14.json source), not redistributed
+test-data/real-samples/
+
+# OCR engine and data, copied from node_modules by scripts/copy-ocr.mjs
+public/ocr/
+
+# Firebase CLI cache
+.firebase/
