@@ -24,8 +24,14 @@ export type CitationGateResult = {
   tooManyDropped: boolean
 }
 
-// Drops any sentence with empty text or zero valid test refs.
-// Flags tooManyDropped when no valid sentences survive or more than 1/3 of returned sentences were dropped.
+const STATES_VALUE_OR_VERDICT =
+  /\d|\b(?:above|below|within|inside|outside|normal|abnormal|high|low|elevated|borderline|desirable|optimal|range|limit|cutoff|guideline)\b/i
+const BENIGN_DOCTOR_CLOSING = /\b(?:ask|talk|discuss|share|speak|consult|bring)\b[^.?!]*\b(?:doctor|clinician|physician)\b/i
+
+// Drops any sentence with empty text or zero valid test refs so every sentence shown in the UI points to a test.
+// A benign uncited closing line like "Ask your doctor about these results." (empty refs, no values/verdicts) is
+// silently dropped without failing the whole response as long as >=1 cited sentence survives; any other uncited
+// or invalid-ref sentence counts toward tooManyDropped (> 1/3).
 export function applyCitationGate(
   rawSentences: unknown,
   testCount: number,
@@ -36,10 +42,12 @@ export function applyCitationGate(
 
   const kept: CitedSentence[] = []
   let dropped = 0
+  let substantiveDropped = 0
 
   for (const item of rawSentences) {
     if (!item || typeof item !== 'object') {
       dropped++
+      substantiveDropped++
       continue
     }
     const rawText = typeof (item as { text?: unknown }).text === 'string' ? (item as { text: string }).text.trim() : ''
@@ -47,15 +55,29 @@ export function applyCitationGate(
     const validRefs: string[] = []
     for (const r of rawRefs) {
       if (typeof r !== 'string') continue
-      const idx = parseTestId(r, testCount)
-      if (idx !== null) {
-        const canonicalId = testId(idx)
-        if (!validRefs.includes(canonicalId)) validRefs.push(canonicalId)
+      for (const token of r.split(/[\s,]+/)) {
+        if (!token) continue
+        const idx = parseTestId(token, testCount)
+        if (idx !== null) {
+          const canonicalId = testId(idx)
+          if (!validRefs.includes(canonicalId)) validRefs.push(canonicalId)
+        }
       }
     }
 
-    if (!rawText || validRefs.length === 0) {
+    if (!rawText) {
       dropped++
+      substantiveDropped++
+      continue
+    }
+
+    if (validRefs.length === 0) {
+      dropped++
+      const isBenignDoctorNote =
+        rawRefs.length === 0 && BENIGN_DOCTOR_CLOSING.test(rawText) && !STATES_VALUE_OR_VERDICT.test(rawText)
+      if (!isBenignDoctorNote) {
+        substantiveDropped++
+      }
       continue
     }
 
@@ -63,7 +85,8 @@ export function applyCitationGate(
   }
 
   const total = rawSentences.length
-  const tooManyDropped = kept.length === 0 || dropped / total > 1 / 3
+  const substantiveTotal = kept.length + substantiveDropped
+  const tooManyDropped = kept.length === 0 || (substantiveTotal > 0 && substantiveDropped / substantiveTotal > 1 / 3)
 
   return { kept, dropped, total, tooManyDropped }
 }

@@ -330,7 +330,7 @@ export async function callGemini(
     abortSignal: controller.signal,
     httpOptions: {
       ...params.config?.httpOptions,
-      timeout: timeoutMs,
+      timeout: timeoutMs + 500,
     },
     store: false,
   }
@@ -354,7 +354,10 @@ export async function callGemini(
       }),
     ])
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (
+      controller.signal.aborted ||
+      (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError' || /timed?\s*out/i.test(err.message)))
+    ) {
       throw new Error(`[504] Gemini request timed out after ${timeoutMs}ms`)
     }
     throw err

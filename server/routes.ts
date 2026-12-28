@@ -1,4 +1,4 @@
-import { FunctionCallingConfigMode, type Content } from '@google/genai'
+import { FunctionCallingConfigMode, ThinkingLevel, type Content, type ThinkingConfig } from '@google/genai'
 import { applyCitationGate, buildTemplateSentences, testId, type CitedSentence } from '../src/citations'
 import { BANNED, checkAll, disagrees, type Check } from '../src/guidelines'
 import { completeHindi } from '../src/hindi'
@@ -134,7 +134,7 @@ Then return JSON:
 - questions: 3-5 short questions the person could ask their doctor. Each question names one specific test from this report and its value. If compare_lab_vs_guideline shows disagrees: true for a test, the first question is about that test. No general questions that name no test.
 Strict wording rules:
 - Describe only what tests measure and how numbers compare with ranges; never state or imply a medical condition.
-- Never write ${BANNED_INSTRUCTION}.
+- Never write ${BANNED_INSTRUCTION} anywhere in sentences, test explanations, or questions (do not even write "you have" in phrases like "after you have eaten" or "questions you have" — write "after fasting" instead; do not write "take " as in "take a repeat test" — write "do a repeat test" instead).
 - Never say a result is in a "diabetes range" or "prediabetes range".
 - No advice about medicines, diet changes or doses. Suggest talking to the doctor instead.
 - Use only the numbers given. Do not invent values, ranges or tests.`
@@ -232,7 +232,55 @@ export function templateExplanation(p: Payload, checks: readonly Check[]): Expla
 
 const textOf = (e: Explanation) =>
   [e.summary, ...(e.sentences ?? []).map((s) => s.text), ...e.tests.map((t) => t.explanation), ...e.questions].join('\n')
-const wordingOk = (e: Explanation) => !BANNED.test(textOf(e))
+
+const BANNED_RULE_CODES: readonly [string, RegExp][] = [
+  ['you_have', /you have\b/i],
+  ['you_should', /you should/i],
+  ['wrong', /wrong/i],
+  ['diagnos', /diagnos/i],
+  ['treat_with', /treat(ment)? with/i],
+  ['take', /take /i],
+  ['diabetes_range', /diabetes range/i],
+  ['prediabetes_range', /prediabetes range/i],
+  ['anaemia_range', /anaemia range/i],
+  ['below_130', /below 130/i],
+]
+
+function findBannedRuleCode(e: Explanation): string | null {
+  const all = textOf(e)
+  for (const [code, re] of BANNED_RULE_CODES) {
+    if (re.test(all)) return code
+  }
+  return BANNED.test(all) ? 'other' : null
+}
+
+function classifyAttemptError(err: unknown): 'timeout' | 'schema_parse' | 'upstream_error' {
+  const msg = String(err)
+  if (/\[504\b|timed out|timeout|AbortError/i.test(msg)) return 'timeout'
+  if (err instanceof SyntaxError || /missing required fields|JSON/i.test(msg)) return 'schema_parse'
+  return 'upstream_error'
+}
+
+export type ExplainAttemptLog = {
+  attempt: number
+  model: string
+  latency_ms: number
+  turns?: number
+  gate: string
+  dropped?: string
+}
+
+function logExplainAttempt(entry: ExplainAttemptLog): void {
+  const parts = [
+    `attempt=${entry.attempt}`,
+    `model=${entry.model}`,
+    `latency_ms=${entry.latency_ms}`,
+    ...(entry.turns !== undefined ? [`turns=${entry.turns}`] : []),
+    `gate=${entry.gate}`,
+    ...(entry.dropped ? [`dropped=${entry.dropped}`] : []),
+  ]
+  console.info(`ClearReport explain_attempt: ${parts.join(' ')}`)
+}
 const numbersSet = (s: string) => new Set(s.match(/\d+(?:[.,]\d+)?/g) ?? [])
 function numbersConsistent(en: Explanation, hi: Explanation): string[] {
   const ok = numbersSet(textOf(en))
@@ -280,6 +328,10 @@ type RawStructuredOutput = {
   questions?: string[]
 }
 
+function modelThinkingConfig(model: string): { thinkingConfig: ThinkingConfig } | Record<string, never> {
+  return /^gemini-4/i.test(model) ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}
+}
+
 async function askHindiJson(
   prompt: string,
   payloadJson: string,
@@ -292,6 +344,7 @@ async function askHindiJson(
       model,
       contents: [prompt, payloadJson],
       config: {
+        ...modelThinkingConfig(model),
         responseMimeType: 'application/json',
         responseJsonSchema: EXPLAIN_SCHEMA,
         temperature: 0.2,
@@ -332,7 +385,7 @@ async function askExplanationWithTools(
   checks: readonly Check[],
   model: string,
   deps?: RouteDeps,
-): Promise<RawStructuredOutput> {
+): Promise<{ raw: RawStructuredOutput; turns: number }> {
   const tools = [{ functionDeclarations: EXPLAIN_TOOL_DECLARATIONS }]
   const history: Content[] = [
     {
@@ -342,14 +395,17 @@ async function askExplanationWithTools(
   ]
 
   let verdictFetched = false
+  let turns = 0
 
   for (let round = 0; round < 2; round++) {
     const allowedNames = round === 1 && !verdictFetched ? ['get_verdict', 'compare_lab_vs_guideline'] : undefined
+    turns++
     const toolRes = await callGemini(
       {
         model,
         contents: history,
         config: {
+          ...modelThinkingConfig(model),
           tools,
           toolConfig: {
             functionCallingConfig: {
@@ -413,11 +469,13 @@ async function askExplanationWithTools(
     ],
   })
 
+  turns++
   const finalRes = await callGemini(
     {
       model,
       contents: history,
       config: {
+        ...modelThinkingConfig(model),
         tools,
         toolConfig: {
           functionCallingConfig: {
@@ -436,7 +494,7 @@ async function askExplanationWithTools(
   if (!Array.isArray(out.tests) || !Array.isArray(out.questions)) {
     throw new Error('explanation missing required fields')
   }
-  return out
+  return { raw: out, turns }
 }
 
 async function generateEnglish(
@@ -460,23 +518,61 @@ async function generateEnglish(
   })
 
   let retryFeedback = ''
+  let attemptCounter = 0
 
   for (const path of ['first try', 'retry'] as const) {
     const prompt = path === 'first try' ? EXPLAIN_RULES : `${EXPLAIN_RULES}${STRICTER}${retryFeedback}`
+    let activeStart = Date.now()
     try {
-      const { value: raw, model, usedFallback } = await withInstantFallback(
+      const { value: res, model, usedFallback } = await withInstantFallback(
         `explanation (${path})`,
         models,
-        (m) => askExplanationWithTools(prompt, rawReportJson, p, checks, m, deps),
+        async (m) => {
+          attemptCounter++
+          const currentAttempt = attemptCounter
+          activeStart = Date.now()
+          try {
+            return await askExplanationWithTools(prompt, rawReportJson, p, checks, m, deps)
+          } catch (err) {
+            logExplainAttempt({
+              attempt: currentAttempt,
+              model: m,
+              latency_ms: Date.now() - activeStart,
+              gate: classifyAttemptError(err),
+            })
+            throw err
+          }
+        },
       )
 
+      const attemptMs = Date.now() - activeStart
+      const { raw, turns } = res
       const gate = applyCitationGate(raw.sentences, p.tests.length)
+      const droppedStr = `${gate.dropped}/${gate.total}`
       const feedbackItems: string[] = []
 
       if (gate.tooManyDropped) {
+        logExplainAttempt({
+          attempt: attemptCounter,
+          model,
+          latency_ms: attemptMs,
+          turns,
+          gate: 'citation_gate',
+          dropped: droppedStr,
+        })
         feedbackItems.push(
           `Citation gate rejected response (${gate.dropped} of ${gate.total} sentences had no valid test ref; valid refs are ${p.tests.map((_, i) => testId(i)).join(', ')})`,
         )
+      } else if (raw.tests!.length !== p.tests.length) {
+        logExplainAttempt({
+          attempt: attemptCounter,
+          model,
+          latency_ms: attemptMs,
+          turns,
+          gate: `schema_parse(tests_len=${raw.tests!.length}/${p.tests.length})`,
+          dropped: droppedStr,
+        })
+        feedbackItems.push(`Expected ${p.tests.length} test entries, got ${raw.tests!.length}`)
       } else {
         const candidate: Explanation = {
           summary: gate.kept.map((s) => s.text).join(' '),
@@ -485,7 +581,17 @@ async function generateEnglish(
           questions: raw.questions!,
         }
         const verdictCheck = checkExplanationVerdicts(candidate, p, checks)
-        if (wordingOk(candidate) && candidate.tests.length === p.tests.length && verdictCheck.ok) {
+        const bannedCode = findBannedRuleCode(candidate)
+
+        if (!bannedCode && verdictCheck.ok) {
+          logExplainAttempt({
+            attempt: attemptCounter,
+            model,
+            latency_ms: attemptMs,
+            turns,
+            gate: 'ok',
+            dropped: droppedStr,
+          })
           if (questionsSpecific(candidate.questions, p, checks)) {
             return {
               en: { ...candidate, questions: candidate.questions.map((q) => fixQuestionGrammar(q, p)) },
@@ -497,8 +603,35 @@ async function generateEnglish(
           }
           return { en: { ...candidate, questions: questionsFor(p, checks) }, path, model, usedFallback, busyFallback: false }
         }
+
         if (!verdictCheck.ok) {
+          const ruleCodes = verdictCheck.contradictions.map((c) => {
+            const m = c.match(/\(([A-Z0-9-]+)\)/)
+            if (m) return m[1]
+            if (c.startsWith('summary claims all results')) return 'SUMMARY_ALL_WITHIN'
+            if (c.startsWith('summary claims results are outside')) return 'SUMMARY_OUT_OF_LAB'
+            if (c.startsWith('summary claims guidelines all agree')) return 'SUMMARY_GUIDELINES_AGREE'
+            return 'OTHER'
+          })
+          logExplainAttempt({
+            attempt: attemptCounter,
+            model,
+            latency_ms: attemptMs,
+            turns,
+            gate: `verdict_contradiction(${ruleCodes.join(',')})`,
+            dropped: droppedStr,
+          })
           feedbackItems.push(`Verdict contradictions: ${verdictCheck.contradictions.join('; ')}`)
+        } else if (bannedCode) {
+          logExplainAttempt({
+            attempt: attemptCounter,
+            model,
+            latency_ms: attemptMs,
+            turns,
+            gate: `verdict_contradiction(banned_${bannedCode})`,
+            dropped: droppedStr,
+          })
+          feedbackItems.push(`Avoid banned wording rule (${bannedCode})`)
         }
       }
 

@@ -1402,3 +1402,117 @@ console.log('crop ok')
   assert.ok(busyEn.sentences.length >= 2 && busyEn.sentences.every((s) => s.refs.length > 0), 'busy fallback includes cited sentences')
   console.log('m5 two-lab demo, hi/te citation refs & busy fallback ok')
 }
+
+// ---- Overnight Task 1: Tool output BANNED hygiene, benign doctor-note citation gate, thinkingConfig & reason-code logs ----
+{
+  const { applyCitationGate } = await import('../src/citations')
+  const { executeExplainToolCall, getTestInfo } = await import('../src/tools')
+  const { handleExplain } = await import('../server/routes')
+  const { FunctionCallingConfigMode, ThinkingLevel } = await import('@google/genai')
+
+  // 1. Every tool output (get_verdict, compare_lab_vs_guideline, get_test_info) for demo & demo-lab2 must not feed BANNED phrases like "you have"
+  for (const id of ['demo', 'demo-lab2']) {
+    const p = toPayload(gtOf(id)).payload
+    const checks = checkAll(p)
+    const infoOut = JSON.stringify(executeExplainToolCall('get_test_info', { test_name: '*' }, p, checks))
+    const verdictOut = JSON.stringify(executeExplainToolCall('get_verdict', { test_name: '*' }, p, checks))
+    assert.ok(!/you have\b|you should|treat(ment)? with|take /i.test(infoOut), `${id} get_test_info must not contain banned wording`)
+    assert.ok(!/you have\b|you should|treat(ment)? with|take /i.test(verdictOut), `${id} get_verdict must not contain banned wording`)
+  }
+  assert.ok(!BANNED.test(getTestInfo('Glucose Fasting (FBS)').what_it_measures), 'fasting_glucose info must not trigger BANNED')
+
+  // 2. Citation gate: benign uncited doctor closing note is dropped from UI without failing response,
+  //    while an uncited value/verdict claim still triggers tooManyDropped
+  const benignClose = applyCitationGate(
+    [
+      { text: "Above your lab's range: LDL Cholesterol.", refs: ['t0, t1'] },
+      { text: 'Ask your doctor about these results.', refs: [] },
+    ],
+    2,
+  )
+  assert.equal(benignClose.tooManyDropped, false, 'benign uncited doctor note should not reject valid cited sentence')
+  assert.equal(benignClose.kept.length, 1, 'uncited doctor note is still excluded from UI sentences')
+  assert.deepEqual(benignClose.kept[0].refs, ['t0', 't1'], 'comma-separated refs are normalized')
+
+  const substantiveUncited = applyCitationGate(
+    [
+      { text: "Above your lab's range: LDL Cholesterol.", refs: ['t0'] },
+      { text: "Glucose is 104 mg/dL and within your lab's range.", refs: [] },
+    ],
+    2,
+  )
+  assert.equal(substantiveUncited.tooManyDropped, true, 'uncited sentence stating value/verdict must still reject (50% > 1/3)')
+
+  // 3. Reason-code logging (zero content) + ThinkingLevel.LOW on gemini-4-* only
+  const capturedLogs: string[] = []
+  const origInfo = console.info
+  console.info = (...args: unknown[]) => {
+    capturedLogs.push(args.map(String).join(' '))
+  }
+  const seenThinking: { model: string; thinking: unknown }[] = []
+  try {
+    let attempt = 0
+    const mockClient = {
+      models: {
+        generateContent: (async (req: { model: string; config?: Record<string, unknown> }) => {
+          seenThinking.push({ model: req.model, thinking: req.config?.thinkingConfig ?? null })
+          const fcMode = (req.config?.toolConfig as { functionCallingConfig?: { mode?: string } } | undefined)?.functionCallingConfig?.mode
+          if (fcMode === FunctionCallingConfigMode.ANY) {
+            const fcs = [{ id: 'c1', name: 'get_verdict', args: { test_name: '*' } }]
+            return { text: '', functionCalls: fcs, candidates: [{ content: { role: 'model', parts: [{ functionCall: fcs[0] }] } }] }
+          }
+          attempt++
+          if (attempt === 1) {
+            // Trigger banned_you_have on attempt 1 (must log reason code without logging text)
+            const bad = JSON.stringify({
+              sentences: [{ text: "Your LDL Cholesterol is above your lab's range.", refs: ['t0'] }],
+              tests: [{ name: 'LDL Cholesterol', explanation: "Measures cholesterol after you have eaten; above your lab's range." }],
+              questions: [
+                'My LDL Cholesterol is 160 mg/dL. How should we read this?',
+                'Should we recheck LDL Cholesterol at 160 mg/dL?',
+                'What affects LDL Cholesterol at 160 mg/dL?',
+              ],
+            })
+            return { text: bad, candidates: [{ content: { role: 'model', parts: [{ text: bad }] } }] }
+          }
+          const good = JSON.stringify({
+            sentences: [{ text: "Your LDL Cholesterol is above your lab's range.", refs: ['t0'] }],
+            tests: [{ name: 'LDL Cholesterol', explanation: "Measures LDL cholesterol, and your result of 160 mg/dL is above your lab's range." }],
+            questions: [
+              'My LDL Cholesterol is 160 mg/dL. How should we read this?',
+              'Should we recheck LDL Cholesterol at 160 mg/dL?',
+              'What affects LDL Cholesterol at 160 mg/dL?',
+            ],
+          })
+          return { text: good, candidates: [{ content: { role: 'model', parts: [{ text: good }] } }] }
+        }) as never,
+      },
+    }
+
+    const out = await handleExplain(
+      {
+        lab_name: 'SecretSpecimenLab',
+        age_band: '50-59',
+        sex: 'Female',
+        tests: [{ name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' }],
+        lang: 'en',
+      },
+      { geminiClient: mockClient },
+    )
+    assert.equal(out.path, 'retry')
+    assert.equal(out.model, 'gemini-4-hydrogen')
+  } finally {
+    console.info = origInfo
+  }
+
+  const attemptLogs = capturedLogs.filter((l) => l.startsWith('ClearReport explain_attempt:'))
+  assert.equal(attemptLogs.length, 2, 'logged one explain_attempt line per attempt')
+  assert.match(attemptLogs[0], /attempt=1 model=gemini-4-hydrogen latency_ms=\d+ turns=2 gate=verdict_contradiction\(banned_you_have\) dropped=0\/1/)
+  assert.match(attemptLogs[1], /attempt=2 model=gemini-4-hydrogen latency_ms=\d+ turns=2 gate=ok dropped=0\/1/)
+  assert.ok(attemptLogs.every((l) => !l.includes('SecretSpecimenLab') && !l.includes('160')), 'attempt logs must never include report content')
+  assert.ok(
+    seenThinking.every((s) => (s.thinking as { thinkingLevel?: string } | null)?.thinkingLevel === ThinkingLevel.LOW),
+    'gemini-4-hydrogen calls must attach ThinkingLevel.LOW',
+  )
+  console.log('overnight task 1 gates, thinkingLevel & reason-code logs ok')
+}

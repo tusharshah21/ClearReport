@@ -33,7 +33,7 @@ const TEST_INFO: Record<string, TestCatalogEntry> = {
   vldl: { panel: 'Cholesterol', what_it_measures: 'Measures very-low-density lipoprotein, a particle that carries triglycerides in the blood.' },
   non_hdl: { panel: 'Cholesterol', what_it_measures: 'Measures total cholesterol minus HDL cholesterol.' },
   tc_hdl_ratio: { panel: 'Cholesterol', what_it_measures: 'Compares total cholesterol with HDL cholesterol as a single ratio.' },
-  fasting_glucose: { panel: 'Blood sugar', what_it_measures: 'Measures the amount of sugar in your blood after you have not eaten for several hours.' },
+  fasting_glucose: { panel: 'Blood sugar', what_it_measures: 'Measures the amount of sugar in your blood after fasting (not eating for several hours).' },
   hba1c: { panel: 'Blood sugar', what_it_measures: 'Measures the share of hemoglobin coated with sugar, reflecting average blood sugar over the past 2 to 3 months.' },
   eag: { panel: 'Blood sugar', what_it_measures: 'Estimates average daily blood sugar from your HbA1c result.' },
   t3: { panel: 'Thyroid', what_it_measures: 'Measures triiodothyronine, one of the hormones made by the thyroid gland to regulate energy use.' },
