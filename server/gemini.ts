@@ -334,6 +334,9 @@ export async function callGemini(
     },
     store: false,
   }
+  if (!clientOverride && process.env.FORCE_BUSY_FALLBACK === '1') {
+    throw new Error('[503] Model busy (forced via FORCE_BUSY_FALLBACK)')
+  }
   if (!clientOverride && process.env.PRIVACY_PROOF_STUB === '1') {
     return buildPrivacyProofStub(params.contents, config)
   }

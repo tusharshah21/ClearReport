@@ -101,6 +101,7 @@ export default function Landing() {
               <div className="land-ctas">
                 <a className="btn light" href="/app">Read my report</a>
                 <a className="btn ghost" href="/app?sample=demo">Try a sample report</a>
+                <a className="btn ghost" href="/app?sample=demo2">Try another lab</a>
               </div>
             </div>
           </div>

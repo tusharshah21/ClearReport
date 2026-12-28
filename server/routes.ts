@@ -443,7 +443,7 @@ async function generateEnglish(
   p: Payload,
   checks: Check[],
   deps?: RouteDeps,
-): Promise<{ en: Explanation; path: ExplainPath; model: string; usedFallback: boolean }> {
+): Promise<{ en: Explanation; path: ExplainPath; model: string; usedFallback: boolean; busyFallback: boolean }> {
   const models = getModels()
   // Verdicts are NEVER included in the prompt payload; Gemini must fetch them via function calling.
   const rawReportJson = JSON.stringify({
@@ -492,9 +492,10 @@ async function generateEnglish(
               path,
               model,
               usedFallback,
+              busyFallback: false,
             }
           }
-          return { en: { ...candidate, questions: questionsFor(p, checks) }, path, model, usedFallback }
+          return { en: { ...candidate, questions: questionsFor(p, checks) }, path, model, usedFallback, busyFallback: false }
         }
         if (!verdictCheck.ok) {
           feedbackItems.push(`Verdict contradictions: ${verdictCheck.contradictions.join('; ')}`)
@@ -506,12 +507,14 @@ async function generateEnglish(
       }
     } catch (err) {
       if (isDailyLimit(err) || isFastFailoverError(err)) {
-        throw mapUpstreamError(err, 'The AI explanation service is busy right now. Please try again in a moment.')
+        // Both models failed/timed out/busy: return the deterministic cited template with busy_fallback: true (never an error screen).
+        console.info(`ClearReport explanation (${path}): both models busy/unavailable, serving plain template`)
+        return { en: templateExplanation(p, checks), path: 'template', model: '', usedFallback: false, busyFallback: true }
       }
     }
   }
 
-  return { en: templateExplanation(p, checks), path: 'template', model: '', usedFallback: false }
+  return { en: templateExplanation(p, checks), path: 'template', model: '', usedFallback: false, busyFallback: false }
 }
 
 export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Record<string, unknown>> {
@@ -542,7 +545,7 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
 
   if (valid.lang === 'en') {
     // Step 2: Gemini receives verdicts via function calling; citation gate + verdict post-check retry once then fall back to template.
-    const { en: rawEn, path, model, usedFallback } = await generateEnglish(payload, checks, deps)
+    const { en: rawEn, path, model, usedFallback, busyFallback } = await generateEnglish(payload, checks, deps)
     const en = fixUnitsIn(rawEn, payload)
     return {
       en,
@@ -550,6 +553,7 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
       model,
       main_model: models.main,
       used_fallback: usedFallback,
+      ...(busyFallback ? { busy_fallback: true } : {}),
       prompt_version: PROMPT_VERSION,
     }
   }

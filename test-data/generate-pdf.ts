@@ -132,6 +132,28 @@ function demo() {
   ${DEMO.tests.map((g) => `<tr><td>${g.name}</td><td>${fmt(g.value)}</td><td>${g.unit}</td><td>${g.ref_text}</td><td>${g.printed_flag ?? ''}</td></tr>`).join('')}</table>${SYNTH}`
 }
 
+// demo-lab2: second fictional lab, SAME patient profile & test values, glucose range 70-100 (vs 70-110 in demo.pdf).
+const DEMO_LAB2 = {
+  id: 'demo-lab2', lab_name: 'Crestline Diagnostics', note: 'Second fictional lab with same patient profile and test values as demo.pdf, except fasting glucose range is 70-100 instead of 70-110.',
+  pii: { patient_name: 'Mrs. Meera Fictitious', age: '54', sex: 'Female', patient_id: 'CLD-DEMO-20918', phone: '+91 90000 00015', doctor_name: 'Dr. Example Iyer' },
+  tests: [
+    t('Total Cholesterol', 236, 'mg/dL', '< 200', null, 200), t('Triglycerides', 188, 'mg/dL', '< 150', null, 150),
+    t('HDL Cholesterol', 38, 'mg/dL', '> 40', 40, null), t('LDL Cholesterol', 160, 'mg/dL', '< 100', null, 100),
+    t('VLDL Cholesterol', 38, 'mg/dL', '< 30', null, 30), t('Total Cholesterol / HDL Ratio', 6.2, 'Ratio', '3.0 - 5.0', 3, 5),
+    t('Glucose Fasting (FBS)', 104, 'mg/dL', '70 - 100', 70, 100),
+  ],
+}
+function demoLab2() {
+  const p = DEMO_LAB2.pii
+  return `<style>body{font-family:Georgia,serif;font-size:13px;margin:30px;color:#111}h1{margin:0;font-size:21px;color:#1f4b43}
+  table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border-bottom:1px solid #bbb;padding:6px;text-align:left}</style>
+  <h1>${DEMO_LAB2.lab_name}</h1><div>88 Crescent Park, Samplepur, Bengaluru 560000</div><hr>
+  <div>Patient Name: ${p.patient_name} &nbsp;&nbsp; Lab No: ${p.patient_id} &nbsp;&nbsp; Age/Sex: ${p.age} Y / ${p.sex}</div>
+  <div>Mobile: ${p.phone} &nbsp;&nbsp; Ref. By: ${p.doctor_name} &nbsp;&nbsp; Reported: 21/11/2026</div><hr>
+  <table><tr><th>Test</th><th>Result</th><th>Unit</th><th>Reference Interval</th><th>Flag</th></tr>
+  ${DEMO_LAB2.tests.map((g) => `<tr><td>${g.name}</td><td>${fmt(g.value)}</td><td>${g.unit}</td><td>${g.ref_text}</td><td>${g.printed_flag ?? ''}</td></tr>`).join('')}</table>${SYNTH}`
+}
+
 // demo-unfamiliar: a layout the parser was not written for (two-column result cards: name, then value and unit,
 // then the range on its own line), so Path 1 has to use the on-device model. Not added to textcheck on purpose.
 const UNF = {
@@ -159,7 +181,7 @@ function unfamiliar() {
 const only = process.argv[2] // optional: generate just this id
 const browser = await chromium.launch({ channel: 'chrome' })
 const page = await browser.newPage()
-for (const [r, html] of ([[P1, p1()], [P2, p2()], [P3, p3()], [DEMO, demo()], [UNF, unfamiliar()]] as const).filter(([r]) => !only || r.id === only)) {
+for (const [r, html] of ([[P1, p1()], [P2, p2()], [P3, p3()], [DEMO, demo()], [DEMO_LAB2, demoLab2()], [UNF, unfamiliar()]] as const).filter(([r]) => !only || r.id === only)) {
   await page.setContent(`<!doctype html><meta charset="utf-8"><title>${r.lab_name}, synthetic sample report</title><body>${html}</body>`) // the title is what a PDF viewer shows (otherwise "about:blank")
   await page.pdf({ path: join(OUT, 'reports', `${r.id}.pdf`), format: 'A4', printBackground: true })
   writeFileSync(join(OUT, 'ground-truth', `${r.id}.json`), JSON.stringify({ id: r.id, layout: r.id, note: r.note, lab_name: r.lab_name, tests: r.tests, pii: r.pii }, null, 2) + '\n', 'utf-8')

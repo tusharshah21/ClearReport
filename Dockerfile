@@ -9,7 +9,7 @@ COPY public/ ./public/
 COPY src/ ./src/
 COPY server/ ./server/
 COPY scripts/copy-ocr.mjs scripts/check-dist.mjs ./scripts/
-COPY test-data/reports/demo.pdf ./test-data/reports/demo.pdf
+COPY test-data/reports/demo.pdf test-data/reports/demo-lab2.pdf ./test-data/reports/
 
 RUN npm run build && npm run build:server
 

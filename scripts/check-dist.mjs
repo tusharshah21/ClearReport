@@ -13,9 +13,10 @@ const hits = files('dist').flatMap((f) => banned.filter((b) => readFileSync(f, '
 // Documents and images that may be deployed: the synthetic sample report, the landing page images and the favicons only.
 // Real reports (test-data/real-samples), other test data and run files must never reach dist/.
 const media = files('dist').map((f) => f.replace(/\\/g, '/')).filter((f) => /\.(pdf|png|jpe?g|webp|gif|svg)$/i.test(f))
-for (const f of media) if (!/^dist\/(samples\/demo\.pdf|favicon\.svg|favicon-(16|32)\.png|apple-touch-icon\.png|landing\/[a-z0-9-]+\.(jpg|png|webp))$/.test(f)) hits.push(`${f}: not an allowed public file`)
+for (const f of media) if (!/^dist\/(samples\/demo(-lab2)?\.pdf|favicon\.svg|favicon-(16|32)\.png|apple-touch-icon\.png|landing\/[a-z0-9-]+\.(jpg|png|webp))$/.test(f)) hits.push(`${f}: not an allowed public file`)
 if (files('dist').some((f) => /test-data|real-samples|WM1[45]/i.test(f))) hits.push('dist/: test data path')
 if (!readFileSync('dist/samples/demo.pdf').equals(readFileSync('test-data/reports/demo.pdf'))) hits.push('dist/samples/demo.pdf: differs from test-data/reports/demo.pdf')
+if (!readFileSync('dist/samples/demo-lab2.pdf').equals(readFileSync('test-data/reports/demo-lab2.pdf'))) hits.push('dist/samples/demo-lab2.pdf: differs from test-data/reports/demo-lab2.pdf')
 
 if (hits.length) {
   console.error('check-dist FAILED, dev-only content in dist/:\n  ' + hits.join('\n  '))

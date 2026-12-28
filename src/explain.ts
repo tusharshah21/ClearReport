@@ -28,6 +28,7 @@ export type Explained = {
   telugu_busy?: boolean
   telugu_limit?: boolean
   limit?: boolean
+  busy_fallback?: boolean
   api_notice?: string
   hi_english?: string[]
   te_english?: string[]
@@ -91,6 +92,7 @@ type ExplainApiResponse = {
   model: string
   main_model: string
   used_fallback?: boolean
+  busy_fallback?: boolean
   prompt_version: string
   limit?: boolean
 }
@@ -111,6 +113,7 @@ export async function explain(p: Payload, checks: Check[]): Promise<Explained> {
       model: res.model,
       main_model: res.main_model || cfg.model,
       ...(res.used_fallback ? { used_fallback: true } : {}),
+      ...(res.busy_fallback ? { busy_fallback: true } : {}),
       ...(res.limit ? { limit: true } : {}),
     }
   } catch (err) {
@@ -118,6 +121,7 @@ export async function explain(p: Payload, checks: Check[]): Promise<Explained> {
     const en = fixUnitsIn(template(p, checks), p)
     if (err instanceof ApiError) {
       const isDaily = err.code === 'DAILY_LIMIT'
+      const isBusyErr = isDaily || err.code === 'MODEL_BUSY' || err.status === 503 || err.status === 502 || err.status === 504
       const showNotice = err.status === 422 || err.status === 429 || err.status === 413 || err.status === 403
       return {
         en,
@@ -128,10 +132,11 @@ export async function explain(p: Payload, checks: Check[]): Promise<Explained> {
         model: '',
         main_model: cfg.model,
         ...(isDaily ? { limit: true } : {}),
-        ...(showNotice ? { api_notice: err.message } : {}),
+        ...(isBusyErr ? { busy_fallback: true } : {}),
+        ...(showNotice && !isBusyErr ? { api_notice: err.message } : {}),
       }
     }
-    return { en, hi: null, hindi_note: null, path: 'template', prompt_version: cfg.promptVersion, model: '', main_model: cfg.model }
+    return { en, hi: null, hindi_note: null, path: 'template', prompt_version: cfg.promptVersion, model: '', main_model: cfg.model, busy_fallback: true }
   }
 }
 

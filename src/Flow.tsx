@@ -359,9 +359,10 @@ export default function Flow() {
   const devicePrep = useRef<Promise<void> | null>(null)
   // The 18+ notice is shown once per browser. Only this acknowledgement is remembered, never a report or a consent.
   const [adult, setAdult] = useState(() => { try { return localStorage.getItem(ADULT_KEY) === '1' } catch { return false } })
-  // "Try a sample report" (/app?sample=demo): the synthetic demo.pdf, served as a static file, loaded as if chosen.
-  const [sample, setSample] = useState(false)
-  const wantsSample = useRef(new URLSearchParams(location.search).get('sample') === 'demo')
+  // "Try a sample report" (/app?sample=demo) or "Try another lab" (/app?sample=demo2): synthetic PDFs served as static files.
+  const [sample, setSample] = useState<'demo' | 'demo2' | null>(null)
+  const initialSample = new URLSearchParams(location.search).get('sample')
+  const wantsSample = useRef<'demo' | 'demo2' | null>(initialSample === 'demo2' ? 'demo2' : initialSample === 'demo' ? 'demo' : null)
   // A path picked while the sample is still loading: carried on once it has loaded (else the user lands on "Add a file").
   const sampleLoading = useRef(false)
   const pendingPath = useRef<Path | null>(null)
@@ -375,12 +376,13 @@ export default function Flow() {
   // are both kept, so every path works and Mask it yourself gets its suggested boxes from the PDF text).
   useEffect(() => {
     if (!adult || !wantsSample.current) return
-    wantsSample.current = false
+    const which = wantsSample.current
+    wantsSample.current = null
     sampleLoading.current = true
     ;(async () => {
       try {
         setProgress('Loading the sample report...')
-        const res = await fetch('/samples/demo.pdf')
+        const res = await fetch(which === 'demo2' ? '/samples/demo-lab2.pdf' : '/samples/demo.pdf')
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const all = await pdfPages(await res.blob())
         const pdf = all.some((p) => p.results) ? all.filter((p) => p.results) : all
@@ -388,7 +390,7 @@ export default function Flow() {
         const pages = await Promise.all(pdf.flatMap((p) => (p.png ? [p.png] : [])).map((b) => reencode(b)))
         setPageWords(pdf.map((p) => p.words))
         setOriginal(pages)
-        setSample(true)
+        setSample(which)
         setProgress('')
         sampleLoading.current = false
         const p = pendingPath.current
@@ -424,7 +426,7 @@ export default function Flow() {
     clearSentLog()
     for (const i of [...(original ?? []), ...(toSend ?? [])]) URL.revokeObjectURL(i.url)
     setOriginal(null); setToSend(null); setMasks([]); setPageWords([]); setSuggest([]); setOcrLines([]); setSkipped([]); setConsent(false); setError(''); setErrorMeta(null); setResult(null); setApproved(null); setExplained(null); setProgress(''); setPath(null); setCropped(false); setStep('choose')
-    if (sample) { setSample(false); history.replaceState(null, '', '/app') } // Start over means your own report
+    if (sample) { setSample(null); history.replaceState(null, '', '/app') } // Start over means your own report
   }
 
   function choose(p: Path) {
@@ -594,7 +596,16 @@ export default function Flow() {
       </header>
       <main className="content" id="main">
         <p className="disclaimer-bar no-print" data-testid="disclaimer">{Icon.info}<span>{DISCLAIMER}</span></p>
-        {sample && <p className="notice calm sample-banner no-print" role="status" data-testid="sample-banner">You are using a synthetic sample report. No real person's data.</p>}
+        {sample && (
+          <p className="notice calm sample-banner no-print" role="status" data-testid="sample-banner">
+            {sample === 'demo2'
+              ? 'Synthetic sample report: Crestline Diagnostics (glucose lab range 70 - 100).'
+              : 'Synthetic sample report: Specimen Path Labs (glucose lab range 70 - 110).'}{' '}
+            <a href={sample === 'demo2' ? '/app?sample=demo' : '/app?sample=demo2'} data-testid="try-other-lab">
+              {sample === 'demo2' ? 'Try first lab (70-110)' : 'Try another lab'}
+            </a>
+          </p>
+        )}
 
         {/* One h1 on every screen: the hero's when it shows, otherwise a screen-reader-only one (each screen has an h2). */}
         {!(step === 'choose' && !original) && <h1 className="sr-only">ClearReport: read your blood test report</h1>}

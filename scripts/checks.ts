@@ -1327,3 +1327,78 @@ console.log('crop ok')
 
   console.log('m4 telugu validation, completeness & stub ok')
 }
+
+// ---- M5: Two-lab demo (same value 104, 70-110 vs 70-100), HI/TE citation refs preservation, and busy fallback ----
+{
+  const { completeHindi } = await import('../src/hindi')
+  const { completeTelugu } = await import('../src/telugu')
+  const { handleExplain } = await import('../server/routes')
+  const { disagrees } = await import('../src/guidelines')
+
+  // 1. Two-lab demo: identical glucose value (104), different lab flags, same ADA 2026 verdict, disagreement on lab 1 only
+  const d1 = toPayload(gtOf('demo')).payload
+  const d2 = toPayload(gtOf('demo-lab2')).payload
+  assert.notEqual(d1.lab_name, d2.lab_name)
+  assert.equal(d1.age_band, d2.age_band)
+  assert.equal(d1.sex, d2.sex)
+  const g1 = checkAll(d1).find((c) => c.key === 'fasting_glucose')!
+  const g2 = checkAll(d2).find((c) => c.key === 'fasting_glucose')!
+  assert.equal(g1.value, '104 mg/dL')
+  assert.equal(g2.value, '104 mg/dL')
+  assert.equal(g1.lab, 'normal')
+  assert.equal(g2.lab, 'high')
+  assert.equal(g1.rule_id, 'ADA-2026-FBS-BORDERLINE')
+  assert.equal(g2.rule_id, 'ADA-2026-FBS-BORDERLINE')
+  assert.equal(disagrees(g1), true, 'demo.pdf (70-110) shows disagreement callout')
+  assert.equal(disagrees(g2), false, 'demo-lab2.pdf (70-100) agrees with ADA 2026 — no callout')
+
+  // 2. Hindi and Telugu preserve exact citation refs even when translated model output omits them
+  const enBase = {
+    summary: 'Your LDL Cholesterol is above range.',
+    sentences: [
+      { text: 'Your LDL Cholesterol is 160 mg/dL.', refs: ['t3'] },
+      { text: 'Your Glucose Fasting is 104 mg/dL.', refs: ['t6'] },
+    ],
+    tests: [{ name: 'LDL Cholesterol', explanation: 'Above range.' }],
+    questions: ['My LDL is 160 mg/dL. What should I ask?'],
+  }
+  const hiDone = await completeHindi(
+    enBase,
+    { summary: 'सारांश', sentences: [{ text: 'आपका LDL 160 mg/dL है।', refs: [] }, { text: 'आपका Glucose 104 mg/dL है।', refs: [] }], tests: [{ name: 'LDL Cholesterol', explanation: 'सीमा से ज़्यादा।' }], questions: ['मेरा LDL 160 mg/dL है?'] },
+    async (s) => s,
+  )
+  assert.deepEqual(hiDone.hi.sentences?.map((s) => s.refs), [['t3'], ['t6']], 'Hindi keeps every citation ref')
+  const teDone = await completeTelugu(
+    enBase,
+    { summary: 'సారాంశం', sentences: [{ text: 'మీ LDL 160 mg/dL ఉంది.', refs: [] }, { text: 'మీ Glucose 104 mg/dL ఉంది.', refs: [] }], tests: [{ name: 'LDL Cholesterol', explanation: 'పరిధి కంటే ఎక్కువ.' }], questions: ['నా LDL 160 mg/dL గురించి అడగాలి?'] },
+    async (s) => s,
+  )
+  assert.deepEqual(teDone.te.sentences?.map((s) => s.refs), [['t3'], ['t6']], 'Telugu keeps every citation ref')
+
+  // 3. Busy fallback: when both models fail with 503/timeout, handleExplain returns 200 template with citation chips & busy_fallback: true
+  const alwaysBusy = {
+    models: {
+      generateContent: (async () => {
+        throw new Error('ApiError: {"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}')
+      }) as never,
+    },
+  }
+  const busyRes = await handleExplain(
+    {
+      lab_name: 'Demo Lab',
+      age_band: '50-59',
+      sex: 'Female',
+      tests: [
+        { name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' },
+        { name: 'Glucose Fasting (FBS)', value: 104, unit: 'mg/dL', lab_range: '70 - 110' },
+      ],
+      lang: 'en',
+    },
+    { geminiClient: alwaysBusy },
+  )
+  assert.equal(busyRes.path, 'template')
+  assert.equal(busyRes.busy_fallback, true)
+  const busyEn = busyRes.en as { sentences: { text: string; refs: string[] }[] }
+  assert.ok(busyEn.sentences.length >= 2 && busyEn.sentences.every((s) => s.refs.length > 0), 'busy fallback includes cited sentences')
+  console.log('m5 two-lab demo, hi/te citation refs & busy fallback ok')
+}

@@ -232,11 +232,17 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
 
       <div className="card summary-card">
         <h1 id="sum-title" style={{ fontSize: '1.5rem' }}>{t.summary}</h1>
-        {explained.model && (
-          <p className="small muted" data-testid="explained-by" lang="en" style={{ margin: '-4px 0 12px' }}>
-            Explained by <code>{explained.model}</code>
-            {(explained.used_fallback || explained.model !== explained.main_model) ? ' (backup)' : ''}
+        {explained.busy_fallback ? (
+          <p className="notice" data-testid="busy-fallback-label" lang="en" style={{ margin: '0 0 12px' }}>
+            Plain explanation (AI busy right now)
           </p>
+        ) : (
+          explained.model && (
+            <p className="small muted" data-testid="explained-by" lang="en" style={{ margin: '-4px 0 12px' }}>
+              Explained by <code>{explained.model}</code>
+              {(explained.used_fallback || explained.model !== explained.main_model) ? ' (backup)' : ''}
+            </p>
+          )
         )}
         {e.sentences && e.sentences.length > 0 ? (
           <ul className="cited-sentences" data-testid="cited-sentences">
