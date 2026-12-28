@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { canonical } from './canonical'
 import { parseTestId } from './citations'
-import { hindi, meaning, type Explained, type Hindi, type Meaning } from './explain'
+import { hindi, meaning, telugu, type Explained, type Hindi, type Meaning, type Telugu } from './explain'
+import DoctorPage from './DoctorPage'
 import { DISCLAIMER, FAR_OUT_BANNER, disagrees, farOutOfRange, ruleChipLabel, type Check } from './guidelines'
 import type { Payload } from './privacy'
 import type { Badge as TrustBadge } from './trust'
@@ -17,7 +18,7 @@ const T = {
     within: 'Within range', below: 'Below range', above: 'Above range', please: 'Please check', norange: 'No range printed', range: 'Lab range',
     belowList: "Below your lab's range", aboveList: "Above your lab's range", allIn: "Every result with a printed range is inside your lab's range.",
     disagree: (n: number) => `${n} result${n === 1 ? '' : 's'} where your lab's range and a common guideline disagree`,
-    copy: 'Copy questions', copied: 'Copied', print: 'Print or save as PDF', mean: 'What does this test mean?', looking: 'Looking it up...', again: 'Read another report', note: 'Your lab and a common guideline use different ranges',
+    copy: 'Copy questions', copied: 'Copied', print: 'Print or save as PDF', doctor: 'For your doctor', mean: 'What does this test mean?', looking: 'Looking it up...', again: 'Read another report', note: 'Your lab and a common guideline use different ranges',
     panels: { blood: 'Blood count', cholesterol: 'Cholesterol', sugar: 'Blood sugar', thyroid: 'Thyroid', other: 'Other tests' },
   },
   hi: {
@@ -25,8 +26,16 @@ const T = {
     within: 'सीमा के अंदर', below: 'सीमा से कम', above: 'सीमा से ज़्यादा', please: 'कृपया जाँचें', norange: 'कोई सीमा नहीं छपी', range: 'लैब की सीमा',
     belowList: 'आपकी लैब की सीमा से कम', aboveList: 'आपकी लैब की सीमा से ज़्यादा', allIn: 'जिन नतीजों की सीमा छपी है, वे सब आपकी लैब की सीमा के अंदर हैं।',
     disagree: (n: number) => `${n} नतीजा जहाँ आपकी लैब की सीमा और एक आम गाइडलाइन अलग बात कहती हैं`,
-    copy: 'सवाल कॉपी करें', copied: 'कॉपी हो गया', print: 'प्रिंट करें या PDF सहेजें', mean: 'यह टेस्ट क्या बताता है?', looking: 'खोज रहे हैं...', again: 'दूसरी रिपोर्ट पढ़ें', note: 'आपकी लैब और एक आम गाइडलाइन की सीमाएँ अलग हैं',
+    copy: 'सवाल कॉपी करें', copied: 'कॉपी हो गया', print: 'प्रिंट करें या PDF सहेजें', doctor: 'अपने डॉक्टर के लिए', mean: 'यह टेस्ट क्या बताता है?', looking: 'खोज रहे हैं...', again: 'दूसरी रिपोर्ट पढ़ें', note: 'आपकी लैब और एक आम गाइडलाइन की सीमाएँ अलग हैं',
     panels: { blood: 'ब्लड काउंट', cholesterol: 'कोलेस्ट्रॉल', sugar: 'ब्लड शुगर', thyroid: 'थायरॉइड', other: 'दूसरे टेस्ट' },
+  },
+  te: {
+    summary: 'సారాంశం', tests: 'మీ ఫలితాలు', questions: 'మీ డాక్టర్‌ను అడగడానికి ప్రశ్నలు', check: 'రేంజ్ తనిఖీ (సాధారణ కోడ్, AI కాదు, ఇంగ్లీష్‌లో చూపబడింది)', confirmed: 'మీరు తనిఖీ చేశారు',
+    within: 'పరిధిలో ఉంది', below: 'పరిధి కంటే తక్కువ', above: 'పరిధి కంటే ఎక్కువ', please: 'దయచేసి తనిఖీ చేయండి', norange: 'పరిధి ముద్రించబడలేదు', range: 'ల్యాబ్ పరిధి',
+    belowList: 'మీ ల్యాబ్ పరిధి కంటే తక్కువ', aboveList: 'మీ ల్యాబ్ పరిధి కంటే ఎక్కువ', allIn: 'ముద్రించిన పరిధి ఉన్న ప్రతి ఫలితం మీ ల్యాబ్ పరిధిలోనే ఉంది.',
+    disagree: (n: number) => `${n} ఫలితంలో మీ ల్యాబ్ పరిధి మరియు సాధారణ మార్గదర్శకం వేర్వేరుగా ఉన్నాయి`,
+    copy: 'ప్రశ్నలను కాపీ చేయండి', copied: 'కాపీ అయింది', print: 'ప్రింట్ చేయండి లేదా PDF గా సేవ్ చేయండి', doctor: 'మీ డాక్టర్ కోసం', mean: 'ఈ టెస్ట్ ఏమి కొలుస్తుంది?', looking: 'చూస్తున్నాము...', again: 'మరో రిపోర్ట్ చదవండి', note: 'మీ ల్యాబ్ మరియు సాధారణ మార్గదర్శకం వేర్వేరు పరిధులను ఉపయోగిస్తాయి',
+    panels: { blood: 'బ్లడ్ కౌంట్', cholesterol: 'కొలెస్ట్రాల్', sugar: 'బ్లడ్ షుగర్', thyroid: 'థైరాయిడ్', other: 'ఇతర టెస్టులు' },
   },
 }
 
@@ -52,18 +61,30 @@ const PANEL: Record<string, Panel> = Object.fromEntries([
 // badges[i]: the trust badge from the review screen; a value the user confirmed there shows "checked by you".
 // readBy: the cloud model(s) that read the report (Paths 2 and 3), empty when it was read on the device.
 export default function Explanation({ payload, checks, badges, confirmed, explained: first, readBy = [], onDone }: { payload: Payload; checks: Check[]; badges: TrustBadge[]; confirmed: boolean[]; explained: Explained; readBy?: string[]; onDone: () => void }) {
-  const [lang, setLang] = useState<'en' | 'hi'>('en')
-  // Hindi is asked for only when the person taps the Hindi button (one cloud call, plus one per field left in English).
+  const [lang, setLang] = useState<'en' | 'hi' | 'te'>('en')
+  const [showDoctor, setShowDoctor] = useState(false)
+  // Hindi and Telugu are asked for only when the person taps the language button (one cloud call, plus one per field left in English).
   const [h, setH] = useState<Hindi | 'trying' | null>(null)
-  const explained: Explained = h && h !== 'trying' ? { ...first, hindi_busy: false, ...h } : first
+  const [teState, setTeState] = useState<Telugu | 'trying' | null>(null)
+  const explained: Explained = {
+    ...first,
+    ...(h && h !== 'trying' ? { hindi_busy: false, ...h } : {}),
+    ...(teState && teState !== 'trying' ? { telugu_busy: false, ...teState } : {}),
+  }
   const retryHindi = async () => { setH('trying'); const r = await hindi(first.en, payload); setH(r); if (r.hi) setLang('hi') }
   const toHindi = () => (explained.hi ? setLang('hi') : retryHindi())
   const hindiOff = !config().hindi || first.limit || explained.hindi_limit || h === 'trying'
+  const retryTelugu = async () => { setTeState('trying'); const r = await telugu(first.en, payload); setTeState(r); if (r.te) setLang('te') }
+  const toTelugu = () => (explained.te ? setLang('te') : retryTelugu())
+  const teluguOff = !config().hindi || first.limit || explained.telugu_limit || teState === 'trying'
   const hi = lang === 'hi' && !!explained.hi
-  const e = hi ? explained.hi! : explained.en
-  const t = T[hi ? 'hi' : 'en']
-  // In the Hindi view, a field the translation could not put into Hindi is shown in English, and says so.
-  const inEn = (k: string) => hi && !!explained.hi_english?.includes(k)
+  const te = lang === 'te' && !!explained.te
+  const activeLang: 'en' | 'hi' | 'te' = hi ? 'hi' : te ? 'te' : 'en'
+  const e = hi ? explained.hi! : te ? explained.te! : explained.en
+  const t = T[activeLang]
+  // In the Hindi or Telugu view, a field the translation could not translate is shown in English, and says so.
+  const inTe = (k: string) => te && !!explained.te_english?.includes(k)
+  const inEn = (k: string) => (hi && !!explained.hi_english?.includes(k)) || inTe(k)
   const enTag = <small className="muted en-tag" lang="en"> (English)</small>
   const far = payload.tests.some(farOutOfRange)
   const [copied, setCopied] = useState(false)
@@ -114,7 +135,7 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
         {callout && (
           <div className="range-note" data-testid="range-note" lang="en">
             {Icon.pen}
-            <div><b lang={hi ? 'hi' : 'en'}>{t.note}</b>{c.callout}{hi && enTag}</div>
+            <div><b lang={activeLang}>{t.note}</b>{c.callout}{(hi || te) && enTag}</div>
           </div>
         )}
         {c && (c.outcome !== 'no guideline for this test' || (c.rule_id !== 'NO-VALUE' && c.rule_id !== 'LAB-PRINTED-NO-RANGE')) && (
@@ -175,14 +196,32 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
     )
   }
 
+  if (showDoctor) {
+    return (
+      <DoctorPage
+        payload={payload}
+        checks={checks}
+        badges={badges}
+        confirmed={confirmed}
+        questions={e.questions}
+        onBack={() => setShowDoctor(false)}
+      />
+    )
+  }
+
   return (
-    <section lang={hi ? 'hi' : 'en'} aria-labelledby="sum-title">
+    <section lang={activeLang} aria-labelledby="sum-title">
       <div className="actions no-print" role="group" aria-label="Language" style={{ marginTop: 0 }}>
         <button aria-pressed={lang === 'en'} onClick={() => setLang('en')} lang="en">English</button>
         <button aria-pressed={lang === 'hi'} disabled={hindiOff} onClick={toHindi} lang="hi">हिन्दी</button>
+        <button aria-pressed={lang === 'te'} disabled={teluguOff} onClick={toTelugu} lang="te">తెలుగు</button>
+        <button type="button" onClick={() => setShowDoctor(true)} data-testid="doctor-page-btn">{t.doctor}</button>
         {h === 'trying' ? <small className="muted" lang="en" role="status">Making the Hindi version...</small>
           : explained.hindi_note && <small className="muted" lang="en" role="status">{explained.hindi_note}</small>}
         {explained.hindi_busy && h !== 'trying' && <button className="link" onClick={retryHindi} lang="en" data-testid="hindi-retry">Try again</button>}
+        {teState === 'trying' ? <small className="muted" lang="en" role="status">Making the Telugu version...</small>
+          : explained.telugu_note && <small className="muted" lang="en" role="status">{explained.telugu_note}</small>}
+        {explained.telugu_busy && teState !== 'trying' && <button className="link" onClick={retryTelugu} lang="en" data-testid="telugu-retry">Try again</button>}
       </div>
       <p className="print-only small" lang="en">ClearReport: an explanation of a blood test report. {DISCLAIMER}</p>
       {explained.api_notice ? (
@@ -275,6 +314,7 @@ export default function Explanation({ payload, checks, badges, confirmed, explai
           : `Explanation by Gemini in the cloud (${explained.path}), from the anonymous summary you approved.`}{' '}
         Prompt {explained.prompt_version}{explained.model && <>, explained by {explained.model}{(explained.used_fallback || explained.model !== explained.main_model) && ' (backup)'}</>}.
         {explained.hi_model && explained.hi_model !== explained.model && ` Hindi by ${explained.hi_model}${explained.hi_model !== explained.main_model ? ` (used because ${explained.main_model} was busy)` : ''}.`}
+        {explained.te_model && explained.te_model !== explained.model && ` Telugu by ${explained.te_model}${explained.te_model !== explained.main_model ? ` (used because ${explained.main_model} was busy)` : ''}.`}
         {readBy.length > 0 && ` Report read by ${readBy.join(' and ')}${readBy.some((m) => m !== explained.main_model) ? ` (${explained.main_model} was busy)` : ''}.`} {DISCLAIMER}
       </p>
       <div className="actions no-print"><button className="primary" onClick={onDone}>{t.again}</button></div>

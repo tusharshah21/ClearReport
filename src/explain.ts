@@ -19,18 +19,24 @@ export type ExplainPath = 'first try' | 'retry' | 'template'
 export type Explained = {
   en: Explanation
   hi: Explanation | null
+  te?: Explanation | null
   path: ExplainPath
   hindi_note: string | null
   hindi_busy?: boolean
   hindi_limit?: boolean
+  telugu_note?: string | null
+  telugu_busy?: boolean
+  telugu_limit?: boolean
   limit?: boolean
   api_notice?: string
   hi_english?: string[]
+  te_english?: string[]
   prompt_version: string
   model: string
   main_model: string
   used_fallback?: boolean
   hi_model?: string
+  te_model?: string
 }
 
 const textOf = (e: Explanation) => [e.summary, ...e.tests.map((t) => t.explanation), ...e.questions].join('\n')
@@ -64,7 +70,7 @@ export function template(p: Payload, checks: Check[]): Explanation {
   }
 }
 
-function toExplainRequest(p: Payload, lang: 'en' | 'hi') {
+function toExplainRequest(p: Payload, lang: 'en' | 'hi' | 'te') {
   return {
     lab_name: p.lab_name,
     age_band: p.age_band,
@@ -146,6 +152,26 @@ export async function hindi(_en: Explanation, p: Payload): Promise<Hindi> {
       }
     }
     return { hi: null, hindi_note: 'The Hindi version could not be made this time.' }
+  }
+}
+
+export type Telugu = Pick<Explained, 'te' | 'telugu_note' | 'telugu_busy' | 'telugu_limit' | 'te_english' | 'te_model'>
+export const TELUGU_BUSY = 'Telugu is busy right now, try again.'
+
+export async function telugu(_en: Explanation, p: Payload): Promise<Telugu> {
+  try {
+    const res = await postApi<Telugu>('/api/explain', toExplainRequest(p, 'te'))
+    return { ...res, te: res.te ? fixUnitsIn(res.te, p) : null }
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return {
+        te: null,
+        telugu_note: err.message,
+        ...((err.status === 429 || err.status === 503) && err.code !== 'DAILY_LIMIT' ? { telugu_busy: true } : {}),
+        ...(err.code === 'DAILY_LIMIT' ? { telugu_limit: true } : {}),
+      }
+    }
+    return { te: null, telugu_note: 'The Telugu version could not be made this time.' }
   }
 }
 

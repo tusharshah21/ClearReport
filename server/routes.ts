@@ -2,6 +2,7 @@ import { FunctionCallingConfigMode, type Content } from '@google/genai'
 import { applyCitationGate, buildTemplateSentences, testId, type CitedSentence } from '../src/citations'
 import { BANNED, checkAll, disagrees, type Check } from '../src/guidelines'
 import { completeHindi } from '../src/hindi'
+import { completeTelugu } from '../src/telugu'
 import type { Payload } from '../src/privacy'
 import { fixQuestionGrammar, fixUnitsIn, questionsFor, questionsSpecific } from '../src/questions'
 import { isBusy, isDailyLimit, LIMIT_AFTER, LIMIT_REACHED, RETRY_DELAYS_MS, withFallback } from '../src/retry'
@@ -146,6 +147,12 @@ Preserve the meaning exactly; do not add, remove or soften anything. Keep every 
 const ONE_SCHEMA = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }
 const HINDI_ONE_PROMPT = `Translate this text from English to Hindi (Devanagari script) for the person the report belongs to.
 Preserve the meaning exactly; do not add, remove or soften anything. Keep every number, unit and test name exactly as written, in the same Latin characters and Western digits (do not convert to Devanagari numerals). Return JSON {"text": "..."}.`
+
+const TELUGU_PROMPT = `Translate this JSON from English to natural, respectful everyday Telugu (Telugu script) for the person the report belongs to.
+Preserve the meaning exactly; do not add, remove or soften anything. Keep every number, unit and test name exactly as written, in the same Latin characters and Western digits (do not convert to Telugu numerals). Keep the "name" fields and every "refs" array ("t0", "t1", ...) unchanged. Return the exact same JSON shape { "sentences": [{ "text": "...", "refs": [...] }], "tests": [...], "questions": [...] }.`
+
+const TELUGU_ONE_PROMPT = `Translate this text from English to natural, respectful everyday Telugu (Telugu script) for the person the report belongs to.
+Preserve the meaning exactly; do not add, remove or soften anything. Keep every number, unit and test name exactly as written, in the same Latin characters and Western digits (do not convert to Telugu numerals). Return JSON {"text": "..."}.`
 
 const MEANING_SCHEMA = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] }
 const meaningPrompt = (name: string) => `In 2-3 short, plain sentences (reading age about 12), say what the blood test "${name}" measures and why doctors commonly order it.
@@ -547,18 +554,22 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
     }
   }
 
-  // lang === 'hi'
+  // lang === 'hi' | 'te'
+  const isTelugu = valid.lang === 'te'
+  const langName = isTelugu ? 'Telugu' : 'Hindi'
+  const fullPrompt = isTelugu ? TELUGU_PROMPT : HINDI_PROMPT
+  const onePrompt = isTelugu ? TELUGU_ONE_PROMPT : HINDI_ONE_PROMPT
   const enSentences = en.sentences ?? buildTemplateSentences(payload, checks)
   let out: Explanation
-  let hi_model: string
-  let hi_used_fallback = false
+  let tr_model: string
+  let tr_used_fallback = false
   try {
-    ;({ value: out, model: hi_model, usedFallback: hi_used_fallback } = await withInstantFallback(
-      'Hindi translation',
+    ;({ value: out, model: tr_model, usedFallback: tr_used_fallback } = await withInstantFallback(
+      `${langName} translation`,
       models,
       (m) =>
         askHindiJson(
-          HINDI_PROMPT,
+          fullPrompt,
           JSON.stringify({ sentences: enSentences, tests: en.tests, questions: en.questions }),
           enSentences,
           m,
@@ -570,28 +581,34 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
       throw new ApiRouteError(429, `${LIMIT_REACHED} ${LIMIT_AFTER}`, 'DAILY_LIMIT')
     }
     if (isFastFailoverError(err)) {
-      throw new ApiRouteError(429, 'Hindi is busy right now, try again.', 'MODEL_BUSY')
+      throw new ApiRouteError(429, `${langName} is busy right now, try again.`, 'MODEL_BUSY')
     }
-    return { hi: null, hindi_note: 'The Hindi version could not be made this time.' }
+    return isTelugu
+      ? { te: null, telugu_note: 'The Telugu version could not be made this time.' }
+      : { hi: null, hindi_note: 'The Hindi version could not be made this time.' }
   }
 
   const extra = numbersConsistent(en, out)
   if (out.tests.length !== en.tests.length) {
-    return { hi: null, hindi_note: 'The Hindi version did not match the English one, so it is not shown.' }
+    return isTelugu
+      ? { te: null, telugu_note: 'The Telugu version did not match the English one, so it is not shown.' }
+      : { hi: null, hindi_note: 'The Hindi version did not match the English one, so it is not shown.' }
   }
   if (extra.length) {
-    return { hi: null, hindi_note: `The Hindi version changed a number (${extra.join(', ')}), so it is not shown.` }
+    return isTelugu
+      ? { te: null, telugu_note: `The Telugu version changed a number (${extra.join(', ')}), so it is not shown.` }
+      : { hi: null, hindi_note: `The Hindi version changed a number (${extra.join(', ')}), so it is not shown.` }
   }
 
   const translateOne = async (text: string): Promise<string> => {
     const { value } = await withFallback(
-      'Hindi field translation',
+      `${langName} field translation`,
       models,
       async (m) => {
         const res = await callGemini(
           {
             model: m,
-            contents: [HINDI_ONE_PROMPT, text],
+            contents: [onePrompt, text],
             config: {
               responseMimeType: 'application/json',
               responseJsonSchema: ONE_SCHEMA,
@@ -607,20 +624,29 @@ export async function handleExplain(body: unknown, deps?: RouteDeps): Promise<Re
     return value
   }
 
-  const done = await completeHindi(
-    { ...en, sentences: enSentences },
-    { ...out, tests: out.tests.map((t, i) => ({ ...t, name: en.tests[i].name })) },
-    translateOne,
-  )
+  const alignedOut = { ...out, tests: out.tests.map((t, i) => ({ ...t, name: en.tests[i].name })) }
+  if (isTelugu) {
+    const done = await completeTelugu({ ...en, sentences: enSentences }, alignedOut, translateOne)
+    return {
+      te: fixUnitsIn(done.te, payload),
+      telugu_note: null,
+      te_english: done.english,
+      te_model: tr_model,
+      model: tr_model,
+      main_model: models.main,
+      used_fallback: tr_used_fallback,
+    }
+  }
 
+  const done = await completeHindi({ ...en, sentences: enSentences }, alignedOut, translateOne)
   return {
     hi: fixUnitsIn(done.hi, payload),
     hindi_note: null,
     hi_english: done.english,
-    hi_model,
-    model: hi_model,
+    hi_model: tr_model,
+    model: tr_model,
     main_model: models.main,
-    used_fallback: hi_used_fallback,
+    used_fallback: tr_used_fallback,
   }
 }
 

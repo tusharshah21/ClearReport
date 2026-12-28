@@ -1231,3 +1231,99 @@ console.log('crop ok')
   }
   console.log('instant failover (503/timeout -> fallback) ok')
 }
+
+// ---- M4: Telugu validation, completeness, and PRIVACY_PROOF_STUB handleExplain ----
+{
+  const { validateExplainBody, ValidationError } = await import('../server/validate')
+  const { completeTelugu, TELUGU, sameNumbers: teSameNumbers, untranslated: teUntranslated } = await import('../src/telugu')
+  const { handleExplain } = await import('../server/routes')
+
+  // 1. validateExplainBody accepts lang: 'te' and still rejects lang: 'fr' (422)
+  const baseBody = {
+    lab_name: 'City Lab',
+    age_band: '40-49',
+    sex: 'Male',
+    tests: [{ name: 'LDL Cholesterol', value: 160, unit: 'mg/dL', lab_range: '< 100' }],
+  }
+  const okTe = validateExplainBody({ ...baseBody, lang: 'te' })
+  assert.equal(okTe.lang, 'te')
+  assert.throws(
+    () => validateExplainBody({ ...baseBody, lang: 'fr' }),
+    (err: unknown) => err instanceof ValidationError && err.status === 422 && err.reason === 'invalid_lang',
+  )
+
+  // 2. completeTelugu detects missing Telugu script, falls back to English cleanly, preserves Western numbers
+  const enObj = {
+    summary: 'Your LDL is 160 mg/dL.',
+    sentences: [
+      { text: 'Your LDL is 160 mg/dL.', refs: ['t0'] },
+      { text: 'Your HDL is 42 mg/dL.', refs: ['t1'] },
+    ],
+    tests: [{ name: 'LDL Cholesterol', explanation: 'LDL is 160 mg/dL.' }],
+    questions: ['My LDL is 160 mg/dL. Why?', 'My HDL is 42 mg/dL. Why?'],
+  }
+  const partialTe = {
+    summary: 'Your LDL is 160 mg/dL.',
+    sentences: [
+      { text: 'మీ LDL ఫలితం 160 mg/dL ఉంది.', refs: ['t0'] },
+      { text: 'Your HDL is 42 mg/dL.', refs: ['t1'] },
+    ],
+    tests: [{ name: 'LDL Cholesterol', explanation: 'LDL is 160 mg/dL.' }],
+    questions: ['My LDL is 160 mg/dL. Why?', 'నా HDL 42 mg/dL గురించి ఏమిటి?'],
+  }
+  assert.deepEqual(teUntranslated(enObj, partialTe), ['summary', 'sent:1', 'test:0', 'q:0'])
+  assert.ok(teSameNumbers('a 160 b 42.5', 'ఫలితం 160 మరియు 42.5'))
+  assert.ok(!teSameNumbers('a 160', 'ఫలితం 161'))
+  const teCalls: string[] = []
+  const teDone = await completeTelugu(enObj, partialTe, async (src) => {
+    teCalls.push(src)
+    if (src.startsWith('Your HDL')) return 'మీ HDL ఫలితం 42 mg/dL ఉంది.' // valid Telugu + exact number
+    if (src.startsWith('LDL is')) return 'మీ LDL ఫలితం 999 mg/dL ఉంది.' // altered number -> must fall back
+    if (src.startsWith('My LDL')) throw new Error('[500] high demand') // error -> must fall back
+    return 'మీ LDL ఫలితం 160 mg/dL ఉంది.'
+  })
+  assert.equal(teDone.te.sentences?.[1].text, 'మీ HDL ఫలితం 42 mg/dL ఉంది.')
+  assert.deepEqual(teDone.te.sentences?.map((s) => s.refs), [['t0'], ['t1']])
+  assert.equal(teDone.te.tests[0].explanation, 'LDL is 160 mg/dL.')
+  assert.equal(teDone.te.questions[0], 'My LDL is 160 mg/dL. Why?')
+  assert.deepEqual(teDone.english, ['test:0', 'q:0'])
+  assert.ok(teCalls.length >= 3)
+
+  // 3. handleExplain with PRIVACY_PROOF_STUB=1 and lang: 'te' returns valid Telugu with refs preserved
+  const savedStub = process.env.PRIVACY_PROOF_STUB
+  process.env.PRIVACY_PROOF_STUB = '1'
+  try {
+    const enRes = await handleExplain({
+      lab_name: 'Demo Lab',
+      age_band: '40-49',
+      sex: 'Male',
+      tests: [
+        { name: 'Total Cholesterol', value: 215, unit: 'mg/dL', lab_range: '< 200' },
+        { name: 'HDL Cholesterol', value: 48, unit: 'mg/dL', lab_range: '> 40' },
+      ],
+      lang: 'en',
+    })
+    const teRes = await handleExplain({
+      lab_name: 'Demo Lab',
+      age_band: '40-49',
+      sex: 'Male',
+      tests: [
+        { name: 'Total Cholesterol', value: 215, unit: 'mg/dL', lab_range: '< 200' },
+        { name: 'HDL Cholesterol', value: 48, unit: 'mg/dL', lab_range: '> 40' },
+      ],
+      lang: 'te',
+    })
+    const enSents = (enRes.en as { sentences: { text: string; refs: string[] }[] }).sentences
+    const teSents = (teRes.te as { sentences: { text: string; refs: string[] }[] }).sentences
+    assert.ok(enSents.length > 0 && teSents.length === enSents.length, 'Telugu sentence count must match English')
+    for (let i = 0; i < enSents.length; i++) {
+      assert.ok(TELUGU.test(teSents[i].text), `Telugu sentence ${i} must contain Telugu script`)
+      assert.deepEqual(teSents[i].refs, enSents[i].refs, `Telugu sentence ${i} refs must match English`)
+    }
+  } finally {
+    if (savedStub === undefined) delete process.env.PRIVACY_PROOF_STUB
+    else process.env.PRIVACY_PROOF_STUB = savedStub
+  }
+
+  console.log('m4 telugu validation, completeness & stub ok')
+}

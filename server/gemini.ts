@@ -133,10 +133,14 @@ function buildPrivacyProofStub(contents: ContentListUnion, config: GenerateConte
     const src = texts.at(-1) ?? ''
     const nums = src.match(/\d+(?:[.,]\d+)?/g) ?? []
     text = JSON.stringify({
-      text: `यह जाँच परिणाम ${nums.join(' ')} को सरल हिंदी में दर्शाती है।`.replace(/\s+/g, ' ').trim(),
+      text: (joinedPrompt.includes('Telugu')
+        ? `ఈ పరీక్ష ఫలితం ${nums.join(' ')} సరళమైన తెలుగులో చూపబడింది.`
+        : `यह जाँच परिणाम ${nums.join(' ')} को सरल हिंदी में दर्शाती है।`
+      ).replace(/\s+/g, ' ').trim(),
     })
   } else if (('sentences' in props || 'summary' in props) && 'questions' in props) {
-    if (joinedPrompt.includes('Devanagari')) {
+    if (joinedPrompt.includes('Devanagari') || joinedPrompt.includes('Telugu')) {
+      const isTelugu = joinedPrompt.includes('Telugu')
       const rawPayload = texts.at(-1) ?? '{}'
       let parsed: Record<string, unknown> = {}
       try {
@@ -153,7 +157,10 @@ function buildPrivacyProofStub(contents: ContentListUnion, config: GenerateConte
         sentences: enSentences.map((s) => {
           const nums = (s.text ?? '').match(/\d+(?:[.,]\d+)?/g) ?? []
           return {
-            text: `आपकी रिपोर्ट का यह परिणाम ${nums.join(' ')} आपकी प्रयोगशाला की सीमा के साथ दिखाया गया है।`
+            text: (isTelugu
+              ? `మీ రిపోర్ట్‌లోని ఈ ఫలితం ${nums.join(' ')} మీ ల్యాబ్ పరిధితో చూపబడింది.`
+              : `आपकी रिपोर्ट का यह परिणाम ${nums.join(' ')} आपकी प्रयोगशाला की सीमा के साथ दिखाया गया है।`
+            )
               .replace(/\s+/g, ' ')
               .trim(),
             refs: Array.isArray(s.refs) ? s.refs : ['t0'],
@@ -161,11 +168,16 @@ function buildPrivacyProofStub(contents: ContentListUnion, config: GenerateConte
         }),
         tests: enTests.map((t) => ({
           name: String(t.name ?? ''),
-          explanation: `${String(t.name ?? '')} का परिणाम आपकी प्रयोगशाला की सीमा के साथ नीचे दिखाया गया है।`,
+          explanation: isTelugu
+            ? `${String(t.name ?? '')} ఫలితం మీ ల్యాబ్ పరిధితో కింద చూపబడింది.`
+            : `${String(t.name ?? '')} का परिणाम आपकी प्रयोगशाला की सीमा के साथ नीचे दिखाया गया है।`,
         })),
         questions: enQuestions.map((q) => {
           const nums = q.match(/\d+(?:[.,]\d+)?/g) ?? []
-          return `मेरा ${nums.join(' ')} परिणाम मेरे लिए क्या मायने रखता है?`.replace(/\s+/g, ' ').trim()
+          return (isTelugu
+            ? `నా ${nums.join(' ')} ఫలితం గురించి నేను ఏమి తెలుసుకోవాలి?`
+            : `मेरा ${nums.join(' ')} परिणाम मेरे लिए क्या मायने रखता है?`
+          ).replace(/\s+/g, ' ').trim()
         }),
       })
     } else {

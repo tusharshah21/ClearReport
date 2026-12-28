@@ -28,7 +28,7 @@ export type ValidExplainBody = {
   age_band: string | null
   sex: 'Male' | 'Female' | null
   tests: ValidTestItem[]
-  lang: 'en' | 'hi'
+  lang: 'en' | 'hi' | 'te'
 }
 
 export type ExtractPart = 'full' | 'header' | 'tests'
@@ -109,9 +109,9 @@ export function validateExplainBody(body: unknown, opts?: { meaningOnly?: boolea
     }
   }
 
-  let lang: 'en' | 'hi' = 'en'
+  let lang: 'en' | 'hi' | 'te' = 'en'
   if (body.lang !== undefined) {
-    if (body.lang !== 'en' && body.lang !== 'hi') {
+    if (body.lang !== 'en' && body.lang !== 'hi' && body.lang !== 'te') {
       throw new ValidationError('invalid_lang')
     }
     lang = body.lang

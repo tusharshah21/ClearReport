@@ -1,0 +1,381 @@
+/* One-page clinical brief for a doctor visit ("For your doctor").
+   Always renders as crisp white paper with dark ink so the screen preview matches print 1:1. */
+.doctor-page {
+  color: #111827;
+  font-family: var(--font, 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif);
+}
+
+.doc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+
+.doc-sheet {
+  background: #FFFFFF;
+  color: #111827;
+  border: 1px solid #D1D5DB;
+  border-radius: 12px;
+  padding: 28px 30px 22px;
+  box-shadow: 0 10px 30px -16px rgba(0, 0, 0, 0.35);
+}
+
+.doc-header {
+  border-bottom: 2px solid #111827;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.doc-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.doc-header h1 {
+  margin: 0;
+  font-size: 1.55rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: #111827;
+}
+
+.doc-brand {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #4B5563;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 8px 0 6px;
+  padding: 0;
+  font-size: 0.9rem;
+}
+
+.doc-meta > div {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.doc-meta dt {
+  font-weight: 600;
+  color: #4B5563;
+}
+
+.doc-meta dt::after {
+  content: ':';
+}
+
+.doc-meta dd {
+  margin: 0;
+  color: #111827;
+  font-weight: 500;
+}
+
+.doc-disclaimer {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #4B5563;
+}
+
+.doc-section {
+  margin: 0 0 14px;
+}
+
+.doc-section h2 {
+  margin: 0 0 6px;
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  color: #111827;
+  border-bottom: 1px solid #E5E7EB;
+  padding-bottom: 3px;
+}
+
+.doc-table-wrap {
+  overflow-x: auto;
+}
+
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
+
+.doc-table th {
+  text-align: left;
+  font-weight: 600;
+  color: #374151;
+  background: #F3F4F6;
+  border-bottom: 1.5px solid #9CA3AF;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.doc-table td {
+  border-bottom: 1px solid #E5E7EB;
+  padding: 5px 8px;
+  vertical-align: top;
+  color: #111827;
+}
+
+.doc-table tr {
+  break-inside: avoid;
+}
+
+.doc-row-out td {
+  background: #FEF3E7;
+}
+
+.doc-row-out td:first-child {
+  border-left: 3px solid #9A3412;
+  padding-left: 6px;
+  font-weight: 600;
+}
+
+.doc-test-name {
+  font-weight: 500;
+}
+
+.doc-mono {
+  font-family: var(--mono, 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
+}
+
+.doc-status {
+  display: inline-block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid #D1D5DB;
+  white-space: nowrap;
+}
+
+.doc-status-within {
+  background: #ECFDF5;
+  color: #065F46;
+  border-color: #A7F3D0;
+}
+
+.doc-status-above,
+.doc-status-below {
+  background: #FFF7ED;
+  color: #9A3412;
+  border-color: #FDBA74;
+}
+
+.doc-status-no-range,
+.doc-status-needs-check {
+  background: #F3F4F6;
+  color: #374151;
+  border-color: #D1D5DB;
+}
+
+.doc-source {
+  font-size: 0.82rem;
+  color: #374151;
+  white-space: nowrap;
+}
+
+.doc-note {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  color: #374151;
+}
+
+.doc-disagree-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.doc-disagree-item {
+  border: 1px solid #D1D5DB;
+  border-left: 4px solid #CA8A04;
+  border-radius: 6px;
+  background: #FEFCE8;
+  padding: 8px 10px;
+  break-inside: avoid;
+}
+
+.doc-disagree-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 0.9rem;
+}
+
+.doc-disagree-range {
+  font-size: 0.84rem;
+  color: #374151;
+}
+
+.doc-rule-chip {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #111827;
+  background: #FFE45C;
+  border: 1px solid #CA8A04;
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.doc-disagree-meta {
+  margin: 3px 0 2px;
+  font-size: 0.78rem;
+  color: #4B5563;
+}
+
+.doc-disagree-callout {
+  margin: 2px 0 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: #111827;
+}
+
+.doc-questions {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.doc-questions li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  break-inside: avoid;
+}
+
+.doc-checkbox {
+  flex: none;
+  font-size: 1.05rem;
+  line-height: 1.25;
+  color: #111827;
+}
+
+.doc-footer {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid #D1D5DB;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: #4B5563;
+}
+
+@media (max-width: 640px) {
+  .doc-sheet {
+    padding: 18px 14px;
+  }
+}
+
+/* Print / Save as PDF: crisp single A4/Letter sheet, zero app chrome. */
+@page {
+  size: auto;
+  margin: 0.5in;
+}
+
+@media print {
+  body:has(.doctor-page) {
+    background: #FFFFFF !important;
+    background-image: none !important;
+    color: #111827 !important;
+    font-size: 10pt;
+    line-height: 1.35;
+  }
+
+  body:has(.doctor-page)::before {
+    display: none !important;
+  }
+
+  body:has(.doctor-page) .trail,
+  body:has(.doctor-page) header:not(.doc-header),
+  body:has(.doctor-page) .disclaimer-bar,
+  body:has(.doctor-page) .no-print {
+    display: none !important;
+  }
+
+  body:has(.doctor-page) .app {
+    display: block !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .doc-sheet {
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .doc-header {
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+  }
+
+  .doc-header h1 {
+    font-size: 15pt;
+  }
+
+  .doc-section {
+    margin-bottom: 10px;
+  }
+
+  .doc-table {
+    font-size: 9pt;
+  }
+
+  .doc-table th,
+  .doc-table td {
+    padding: 3.5px 6px;
+  }
+
+  .doc-table tr,
+  .doc-disagree-item,
+  .doc-questions li {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .doc-row-out td,
+  .doc-disagree-item,
+  .doc-rule-chip,
+  .doc-status {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .doc-footer {
+    margin-top: 10px;
+    padding-top: 6px;
+    font-size: 8pt;
+  }
+}

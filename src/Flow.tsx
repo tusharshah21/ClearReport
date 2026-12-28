@@ -16,6 +16,7 @@ import Review, { type Result } from './Review'
 import type { Line, Word } from './textlayer'
 import { rowsForModel } from './textrows'
 import { keepPrintedFlags, trustOf } from './trust'
+import ProofStrip from './ProofStrip'
 
 // Images (one per page; a PDF is rendered to one PNG per page) live only in memory (Blob + object URL) for the life of one report. Nothing is written
 // to storage, logged, or sent anywhere except the single extraction request of the chosen path.
@@ -598,14 +599,17 @@ export default function Flow() {
         {/* One h1 on every screen: the hero's when it shows, otherwise a screen-reader-only one (each screen has an h2). */}
         {!(step === 'choose' && !original) && <h1 className="sr-only">ClearReport: read your blood test report</h1>}
         {step === 'choose' && !original && (
-          <section className="card hero" aria-labelledby="hero-title">
-            <h1 id="hero-title">Your blood test report, explained in plain words, with your personal details kept on your device.</h1>
-            <ol className="steps3">
-              <li><b>1. Read</b>Your report's numbers are read, on this device when it can.</li>
-              <li><b>2. Check</b>You see exactly what will be sent, with your name and details removed, and approve it.</li>
-              <li><b>3. Explain</b>Gemini explains the anonymous numbers in plain English or Hindi, with questions for your doctor.</li>
-            </ol>
-          </section>
+          <>
+            <section className="card hero" aria-labelledby="hero-title">
+              <h1 id="hero-title">Your blood test report, explained in plain words, with your personal details kept on your device.</h1>
+              <ol className="steps3">
+                <li><b>1. Read</b>Your report's numbers are read, on this device when it can.</li>
+                <li><b>2. Check</b>You see exactly what will be sent, with your name and details removed, and approve it.</li>
+                <li><b>3. Explain</b>Gemini explains the anonymous numbers in plain English or Hindi, with questions for your doctor.</li>
+              </ol>
+            </section>
+            <ProofStrip />
+          </>
         )}
 
         {!adult && (
