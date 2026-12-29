@@ -2,9 +2,21 @@
 // Defaults to LIVE URL https://clearreport-td2y3v55hq-el.a.run.app; pass --local-stub to auto-boot dist-server/index.js
 // with PRIVACY_PROOF_STUB=1 when live Cloud Run is unavailable.
 import { spawn } from 'node:child_process'
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { chromium } from 'playwright'
+
+function resolveFfmpeg() {
+  const base = path.join(process.env.LOCALAPPDATA ?? '', 'ms-playwright')
+  if (existsSync(base)) {
+    for (const d of readdirSync(base).sort().reverse()) {
+      const cand = path.join(base, d, 'ffmpeg-win64.exe')
+      if (existsSync(cand)) return cand
+    }
+  }
+  return 'ffmpeg'
+}
+const FFMPEG = resolveFfmpeg()
 
 const ROOT = process.cwd()
 const OUT_DIR = path.join(ROOT, 'footage')
@@ -93,19 +105,30 @@ async function smoothScrollElementIntoCenter(page, locator, durationMs = 900) {
 const shots = []
 
 async function recordTake(browser, slug, description, minDurationMs, fn) {
-  rmSync(TMP_VID, { recursive: true, force: true })
-  mkdirSync(TMP_VID, { recursive: true })
-
   const ctx = await browser.newContext({
     viewport: { width: 1920, height: 1080 },
-    recordVideo: { dir: TMP_VID, size: { width: 1920, height: 1080 } },
     deviceScaleFactor: 1,
   })
   await ctx.addInitScript(INIT_SCRIPT)
   const page = await ctx.newPage()
-  const t0 = Date.now()
   const stillFile = `${slug}.png`
   const videoFile = `${slug}.webm`
+  const destVid = path.join(OUT_DIR, videoFile)
+  rmSync(destVid, { force: true })
+
+  const frames = []
+  let capturing = true
+  const t0 = Date.now()
+
+  const sampler = (async () => {
+    while (capturing) {
+      try {
+        const buf = await page.screenshot({ type: 'jpeg', quality: 88 })
+        frames.push({ t: Date.now() - t0, buf })
+      } catch {}
+      await sleep(75)
+    }
+  })()
 
   await fn(page, path.join(OUT_DIR, stillFile))
 
@@ -113,16 +136,39 @@ async function recordTake(browser, slug, description, minDurationMs, fn) {
   if (elapsed < minDurationMs) {
     await sleep(minDurationMs - elapsed)
   }
-  const finalDurationSec = Number(((Date.now() - t0) / 1000).toFixed(1))
+  const totalMs = Date.now() - t0
+  capturing = false
+  await sampler
 
   await page.close()
   await ctx.close()
 
-  const recorded = readdirSync(TMP_VID).find((f) => f.endsWith('.webm'))
-  if (!recorded) throw new Error(`No video produced for ${slug}`)
-  const destVid = path.join(OUT_DIR, videoFile)
-  rmSync(destVid, { force: true })
-  renameSync(path.join(TMP_VID, recorded), destVid)
+  // Resample captured frames onto an exact 15 fps wall-clock timeline and encode 1920x1080 VP8 WebM
+  const fps = 15
+  const totalFrames = Math.max(15, Math.round((totalMs / 1000) * fps))
+  const ff = spawn(
+    FFMPEG,
+    ['-y', '-f', 'image2pipe', '-c:v', 'mjpeg', '-r', String(fps), '-i', 'pipe:0', '-c:v', 'libvpx', '-b:v', '2M', destVid],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  )
+  let cursor = 0
+  for (let f = 0; f < totalFrames; f++) {
+    const targetT = (f / fps) * 1000
+    while (cursor + 1 < frames.length && frames[cursor + 1].t <= targetT) {
+      cursor++
+    }
+    if (frames[cursor]) {
+      const ok = ff.stdin.write(frames[cursor].buf)
+      if (!ok) await new Promise((r) => ff.stdin.once('drain', r))
+    }
+  }
+  ff.stdin.end()
+  await new Promise((resolve, reject) => {
+    ff.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`))))
+    ff.on('error', reject)
+  })
+
+  const finalDurationSec = Number((totalFrames / fps).toFixed(1))
   const vidBytes = statSync(destVid).size
 
   shots.push({ slug, videoFile, stillFile, durationSec: finalDurationSec, sizeKB: Math.round(vidBytes / 1024), description })
@@ -190,8 +236,8 @@ try {
       await page.getByRole('heading', { name: 'Summary' }).waitFor({ timeout: 65_000 })
       await sleep(1000)
       const sentPanel = page.getByTestId('sent-panel')
+      await sentPanel.waitFor({ timeout: 10_000 })
       await smoothScrollElementIntoCenter(page, sentPanel, 1000)
-      await sentPanel.locator('summary').click()
       await sleep(1400)
       await page.screenshot({ path: stillPath, fullPage: false })
       await sleep(2500)
