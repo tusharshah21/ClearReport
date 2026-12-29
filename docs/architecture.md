@@ -24,9 +24,9 @@
 
 ## How to verify
 
-- `npm run privacy-proof` drives the app in a real browser, intercepts every request and checks that no personal details leave the device (25 checks).
+- `npm run privacy-proof` drives the app in a real browser, intercepts every request and checks that no personal details leave the device (27 checks).
 - `npm test` covers the rule engine, the 422/429/413/403 responses, the post-check and that no request body reaches the logs.
 
 ## Limits
 
-ClearReport explains; it does not diagnose. Photo masking is best-effort and relies on the user's approval. The guideline table is sourced but still needs review by a doctor.
+ClearReport explains; it does not give medical advice or identify medical conditions. Photo masking is best-effort and relies on the user's approval. The guideline table is sourced but still needs review by a doctor.

@@ -36,3 +36,6 @@ public/ocr/
 
 # Firebase CLI cache
 .firebase/
+
+# Raw demo video screen footage
+footage/

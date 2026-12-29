@@ -43,7 +43,7 @@ const FAQ: [string, React.ReactNode][] = [
   ['Is this medical advice?', <>No. ClearReport explains your report in plain words and compares each result with your lab's range and a named guideline. It <mark className="hl">does not give medical advice</mark> and never says you have a condition. Always discuss your results with your doctor.</>],
   ['What is stored?', <>Nothing about your report. It stays in your browser tab's memory and is gone when you close the tab. ClearReport has no database and no storage bucket. The only thing your browser remembers is that you confirmed you are 18 or over.</>],
   ['Which devices get private mode?', <>Private reading uses Chrome's built-in AI, so it needs desktop Chrome 139 or newer on a laptop or desktop with 16 GB of RAM or a graphics card with more than 4 GB of memory, free disk space for the model, and Chrome's built-in AI switched on (see the <a href={`${REPO}#try-it`}>README</a>). On other devices, including phones, you cover your details yourself before the image is sent.</>],
-  ['Which languages?', <>Explanations are written in plain English, with a Hindi version you can switch to.</>],
+  ['Which languages?', <>Explanations are written in plain English, with Hindi and Telugu versions you can switch to.</>],
   ['Is it free?', <>Yes. There is no account to create and nothing to pay.</>],
 ]
 
@@ -95,9 +95,9 @@ export default function Landing() {
           <div className="land-hero-top land-dark">
             <div className="hero-grid" aria-hidden="true"><div className="hero-grid-plane"><div className="hero-grid-lines" /></div></div>
             <div className="land-hero-inner">
-              <p className="pill"><span className="pill-long">Built with Firebase AI Logic and Chrome's built-in Gemini Nano</span><span className="pill-short">Built with Firebase AI Logic ·</span> <a href="#hood">See how <span aria-hidden="true">→</span></a></p>
+              <p className="pill"><span className="pill-long">Built on Google Cloud Run with Gemini 4 and Chrome's built-in Gemini Nano</span><span className="pill-short">Built with Gemini 4 & Cloud Run ·</span> <a href="#hood">See how <span aria-hidden="true">→</span></a></p>
               <h1 id="land-title">Understand your blood test report. <span className="grad">Keep your identity.</span></h1>
-              <p className="lede">Your report is read on your device when possible, and only anonymous numbers go to the cloud for a plain-language explanation in English or Hindi.</p>
+              <p className="lede">Your report is read on your device when possible, and only anonymous numbers go to the cloud for a cited plain-language explanation in English, Hindi or Telugu.</p>
               <div className="land-ctas">
                 <a className="btn light" href="/app">Read my report</a>
                 <a className="btn ghost" href="/app?sample=demo">Try a sample report</a>
@@ -108,7 +108,7 @@ export default function Landing() {
           {/* The product image straddles the edge: the night ends halfway down it and the paper starts there. */}
           <div className="hero-shot">
             <figure className="browser-frame">
-              <div className="browser-bar" aria-hidden="true"><i /><i /><i /><span>clearreport-717f3.web.app/app</span></div>
+              <div className="browser-bar" aria-hidden="true"><i /><i /><i /><span>clearreport-td2y3v55hq-el.a.run.app/app</span></div>
               <picture><source media="(max-width: 600px)" srcSet="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" /><source srcSet="/landing/hero.webp" type="image/webp" /><img src="/landing/hero.jpg" width="1120" height="700" fetchPriority="high" alt="ClearReport explaining a synthetic report: the fasting glucose result of 104 mg/dL is within the lab's range of 70 to 110, and a callout says a widely used guideline (ADA 2026) would call it borderline. The data trail beside it shows which steps happened on the device and which in the cloud." /></picture>
             </figure>
             <GlucoseCard />
@@ -155,7 +155,7 @@ export default function Landing() {
           <div className="hood">
             <div className="card hood-col device">
               <h3>On this device</h3>
-              <p className="small muted">Chrome's built-in Gemini Nano, through Firebase AI Logic</p>
+              <p className="small muted">Chrome's built-in Gemini Nano (Prompt API)</p>
               <ul>
                 <li><code>ONLY_ON_DEVICE</code> Reads result rows from a PDF layout the parser does not know, with the lines around them. On our test of a new card layout it read all 10 values right in three runs, and plain code verified each one against the PDF text.</li>
                 <li><code>ONLY_ON_DEVICE</code> Finds names, ID numbers and phone numbers in a photo's text, so you can cover them.</li>
@@ -164,26 +164,26 @@ export default function Landing() {
             </div>
             <div className="card hood-col cloud">
               <h3>In the cloud</h3>
-              <p className="small muted">Gemini Flash-Lite, through Firebase AI Logic</p>
+              <p className="small muted">Gemini 4 Hydrogen via Cloud Run /api (store: false)</p>
               <ul>
-                <li><code>ONLY_IN_CLOUD</code> Reads the image you covered (or the full report, only if you chose that and agreed).</li>
-                <li><code>ONLY_IN_CLOUD</code> Writes the plain-language explanation and the Hindi translation from the anonymous numbers.</li>
-                <li>It sees <mark className="hl">only what you approved</mark>.</li>
-                <li>If it is busy, the app waits and retries, then tries Gemini 3.8 Flash once. The page names the model that answered. If today's free limit is reached, it stops at once and shows plain-language checks only.</li>
+                <li><code>POST /api/extract</code> Reads only the masked image you approved (PNG, JPEG or WebP, up to 5 MB).</li>
+                <li><code>POST /api/explain</code> Writes the cited explanation and Hindi or Telugu translation from allow-listed anonymous numbers via read-only verdict tools.</li>
+                <li>It sees <mark className="hl">only what you approved</mark>, shown byte-for-byte in the "What was sent" panel.</li>
+                <li>Per-attempt timeout is 12 s on <code>gemini-4-hydrogen</code>, switching straight to <code>gemini-3.5-flash-lite</code> on timeout or 503, and serving the plain cited explanation if both are busy.</li>
               </ul>
             </div>
             <div className="card hood-col code">
               <h3>Plain code, no AI</h3>
-              <p className="small muted">Runs in your browser</p>
+              <p className="small muted">Runs in browser + server (zero tokens)</p>
               <ul>
                 <li>PDF parser for known lab layouts</li>
                 <li>Cross-check of every value against the PDF text</li>
-                <li>Identity removal before anything is sent</li>
-                <li>Range-check engine comparing your lab's range with named guidelines</li>
+                <li>Identity removal and wire allow-list validator (HTTP 422 on PII)</li>
+                <li>Deterministic rule engine citing ADA 2026, WHO 2024 and NCEP ATP III</li>
               </ul>
             </div>
           </div>
-          <p className="small muted hood-more">Also Firebase App Check, Anonymous Auth, Remote Config and Hosting. <a href={`${REPO}#how-we-use-firebase-ai-logic`}>Every AI call, with its code</a></p>
+          <p className="small muted hood-more">Served on Google Cloud Run (<code>asia-south1</code>) with Secret Manager, Origin check (403), size caps (413) and per-IP rate limiting (429). <a href={`${REPO}/blob/sprint/docs/architecture.md`}>Read the architecture overview</a></p>
         </section>
 
         <section className="land-section" id="privacy" aria-labelledby="privacy-title">
@@ -192,9 +192,9 @@ export default function Landing() {
           <Compare />
           <ul className="promises">
             <li><b>Nothing is stored.</b> Your report stays in your browser tab's memory. ClearReport has <mark className="hl">no database and no storage bucket</mark>.</li>
-            <li><b>You approve what is sent.</b> You see the exact anonymous numbers, or the exact covered image, before anything goes to the cloud.</li>
-            <li><b>Free-tier Gemini, for now.</b> The Gemini Developer API currently runs on Google's free tier. ClearReport only sends anonymous numbers or a masked image you approved, and stores nothing.</li>
-            <li><b>App Check.</b> Firebase App Check (reCAPTCHA Enterprise) lets only the ClearReport web app call Gemini.</li>
+            <li><b>You approve what is sent.</b> A "What was sent" panel shows the exact anonymous JSON or the exact masked image before and after it goes to <code>/api</code>.</li>
+            <li><b>Zero request storage.</b> Every cloud Gemini call enforces <code>store: false</code>, the API key stays in Secret Manager, and request bodies are never logged.</li>
+            <li><b>Server-enforced wire gate.</b> Unknown keys or phone, email, Aadhaar-like or patient-ID patterns are rejected with HTTP 422; cross-origin requests are rejected with HTTP 403.</li>
           </ul>
         </section>
 
@@ -217,7 +217,7 @@ export default function Landing() {
         <div className="footer-inner">
           <p>{DISCLAIMER}</p>
           <p>
-            <a href={REPO}>Source code on GitHub</a> · Built with Firebase AI Logic · <a href={`${REPO}/blob/main/LICENSE`}>Apache-2.0 license</a> · <a href={`${REPO}#design-credits`}>Design credits</a>
+            <a href={REPO}>Source code on GitHub</a> · Built on Google Cloud Run with Gemini 4 · <a href={`${REPO}/blob/sprint/LICENSE`}>Apache-2.0 license</a>
           </p>
         </div>
         <div className="footer-word" aria-hidden="true">ClearReport</div>

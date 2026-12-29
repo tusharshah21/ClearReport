@@ -2,6 +2,7 @@ import { createReadStream, promises as fs } from 'node:fs'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import zlib from 'node:zlib'
 import { getModels, type GeminiClientLike } from './gemini'
 import { ApiRouteError, handleExplain, handleExtract, handleMeaning } from './routes'
 import { ValidationError } from './validate'
@@ -88,7 +89,17 @@ async function statFile(filePath: string): Promise<number | null> {
   }
 }
 
+function isCompressibleContentType(contentType: string): boolean {
+  return (
+    contentType.startsWith('text/') ||
+    contentType.startsWith('application/json') ||
+    contentType.startsWith('image/svg+xml') ||
+    contentType.startsWith('application/wasm')
+  )
+}
+
 async function serveFile(
+  req: IncomingMessage,
   res: ServerResponse,
   method: string,
   filePath: string,
@@ -99,6 +110,32 @@ async function serveFile(
   setSecurityHeaders(res)
   res.setHeader('Content-Type', contentType)
   res.setHeader('Cache-Control', cacheControl)
+
+  const compressible = size >= 512 && isCompressibleContentType(contentType)
+  const acceptEncoding = typeof req.headers['accept-encoding'] === 'string' ? req.headers['accept-encoding'] : ''
+  const useGzip = compressible && /\bgzip\b/i.test(acceptEncoding)
+  if (compressible) {
+    res.setHeader('Vary', 'Accept-Encoding')
+  }
+
+  if (useGzip) {
+    res.setHeader('Content-Encoding', 'gzip')
+    res.writeHead(200)
+    if (method === 'HEAD') {
+      res.end()
+      return
+    }
+    await new Promise<void>((resolve, reject) => {
+      const stream = createReadStream(filePath)
+      const gz = zlib.createGzip({ level: 6 })
+      stream.on('error', reject)
+      gz.on('error', reject)
+      res.on('close', resolve)
+      stream.pipe(gz).pipe(res)
+    })
+    return
+  }
+
   res.setHeader('Content-Length', size)
   res.writeHead(200)
   if (method === 'HEAD') {
@@ -435,7 +472,7 @@ export function createServer(distDir: string = DEFAULT_DIST_DIR, opts?: ServerOp
         if (size !== null) {
           const ext = path.extname(candidate).toLowerCase()
           const contentType = MIME_TYPES[ext] ?? 'application/octet-stream'
-          await serveFile(res, method, candidate, contentType, cacheControlForPath(normalized, false), size)
+          await serveFile(req, res, method, candidate, contentType, cacheControlForPath(normalized, false), size)
           return
         }
       }
@@ -453,7 +490,7 @@ export function createServer(distDir: string = DEFAULT_DIST_DIR, opts?: ServerOp
         return
       }
 
-      await serveFile(res, method, indexFile, MIME_TYPES['.html'], cacheControlForPath(normalized, true), indexSize)
+      await serveFile(req, res, method, indexFile, MIME_TYPES['.html'], cacheControlForPath(normalized, true), indexSize)
     } catch {
       if (!res.headersSent) {
         sendJson(res, method, 500, { error: 'Internal server error' })
